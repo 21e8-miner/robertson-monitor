@@ -1,0 +1,23 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python cache & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local snapshots & OS files
+*.log
+robertson-snapshot-*.json
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

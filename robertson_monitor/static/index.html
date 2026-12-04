@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Robertson Monitor · Credit–Equity Divergence Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-row">
+        <h1>ROBERTSON <span class="brand-slash">/</span> <span class="muted">CREDIT–EQUITY MONITOR</span></h1>
+        <span id="versionBadge" class="badge badge-neutral">v4.0</span>
+      </div>
+      <div class="sub muted">Public data · Three-valued logic · Local workstation</div>
+    </div>
+
+    <div class="controls">
+      <span id="clock" class="mono muted nowrap">--:--:-- ET</span>
+      <span id="connection" class="pill unknown">CONNECTING</span>
+      <div class="btn-group">
+        <button id="refreshBtn" type="button" title="Trigger a scan respecting source cache TTLs and retrying failed feeds">
+          Refresh
+        </button>
+        <button id="forceBtn" type="button" class="btn-secondary" title="Bypass cache TTLs and re-fetch all feeds (15s cooldown)">
+          Force
+        </button>
+        <a id="exportLink" class="btn-link" href="/api/export" download title="Download current state snapshot as JSON">
+          Export JSON
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Signal Banner & Gate Matrix -->
+    <section id="verdictPanel" class="panel verdict-panel severity-incomplete">
+      <div class="verdict-head">
+        <div>
+          <div class="kicker">Current signal classification</div>
+          <div class="verdict-title-row">
+            <h2 id="verdict" class="verdict">Waiting for first source retrieval</h2>
+            <span id="macroBadge" class="badge badge-danger hidden">MACRO CONFIRMED</span>
+          </div>
+          <div id="stamp" class="sub muted">No observations loaded yet.</div>
+        </div>
+        <div id="bbGauge" class="bb-gauge hidden"></div>
+      </div>
+
+      <div id="notice" class="notice">
+        Credit OAS is end-of-day data; issuer CDS is transaction-derived; equity quotes can be delayed. No streaming exchange feed is included.
+      </div>
+
+      <div class="grid six" id="gates"></div>
+    </section>
+
+    <!-- Credit Strip & Rating Dispersion -->
+    <section class="section">
+      <div class="grid four" id="credit"></div>
+      <div id="ratingBar" class="rating-bar hidden"></div>
+    </section>
+
+    <!-- Chart Deck Toolbar -->
+    <section class="section">
+      <div class="section-bar">
+        <div class="kicker">Interactive market charts · hover to inspect · click legend to toggle series</div>
+        <div class="seg-group" id="rangeSelector" role="group" aria-label="Chart window">
+          <button type="button" class="seg" data-range="30">30D</button>
+          <button type="button" class="seg" data-range="60">60D</button>
+          <button type="button" class="seg active" data-range="90">90D</button>
+        </div>
+      </div>
+
+      <div class="grid two">
+        <article class="panel chart-panel">
+          <div class="panel-head">
+            <h2>Credit spreads <span class="muted">/ basis points</span></h2>
+          </div>
+          <div class="chart-wrap">
+            <svg class="chart" id="creditChart" viewBox="0 0 650 225" role="img" aria-label="Credit spreads chart"></svg>
+          </div>
+          <div class="legend" id="creditLegend"></div>
+          <p class="foot">ICE BofA via FRED · internal use · no intraday OAS. BB is all-maturity, not exact 5-year.</p>
+        </article>
+
+        <article class="panel chart-panel">
+          <div class="panel-head">
+            <h2>Single-name 5Y CDS <span class="muted">/ basis points</span></h2>
+            <div class="seg-group seg-sm" id="cdsGroupSelector" role="group" aria-label="CDS group">
+              <button type="button" class="seg active" data-group="ai">AI Borrowers</button>
+              <button type="button" class="seg" data-group="hyperscalers">Hyperscalers</button>
+              <button type="button" class="seg" data-group="all">All</button>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <svg class="chart" id="cdsChart" viewBox="0 0 650 225" role="img" aria-label="Single-name CDS chart"></svg>
+          </div>
+          <div class="legend" id="cdsLegend"></div>
+          <p class="foot">Sparse dated observations only; lines connect prints, not executable quotes. Source: iRates / SEC SBS tape.</p>
+        </article>
+      </div>
+
+      <div class="grid two section-sm">
+        <article class="panel chart-panel">
+          <div class="panel-head">
+            <h2>Equity performance <span class="muted">/ rebased to 100</span></h2>
+          </div>
+          <div class="chart-wrap">
+            <svg class="chart" id="equityChart" viewBox="0 0 650 225" role="img" aria-label="Equity performance chart"></svg>
+          </div>
+          <div class="legend" id="equityLegend"></div>
+          <p class="foot">Common visible starting date; completed daily split-adjusted closes; dividends excluded.</p>
+        </article>
+
+        <article class="panel chart-panel">
+          <div class="panel-head">
+            <h2>Semiconductor volatility <span class="muted" id="volSubtitle">/ annualized %</span></h2>
+            <div class="seg-group seg-sm" id="volModeSelector" role="group" aria-label="Volatility chart mode">
+              <button type="button" class="seg active" data-mode="rv">RV20 vs 1.5×</button>
+              <button type="button" class="seg" data-mode="ri">Residual Intensity (RI)</button>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <svg class="chart" id="volChart" viewBox="0 0 650 225" role="img" aria-label="Volatility chart"></svg>
+          </div>
+          <div class="legend" id="volLegend"></div>
+          <p class="foot" id="volFoot">20-session close-to-close realized volatility; proxy threshold = 1.5 × prior 60-reading median.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Market Tape & Volatility -->
+    <section class="section panel">
+      <div class="panel-head">
+        <h2>Market tape &amp; volatility</h2>
+        <div class="seg-group seg-sm" id="tapeFilter" role="group" aria-label="Instrument filter">
+          <button type="button" class="seg active" data-filter="all">All</button>
+          <button type="button" class="seg" data-filter="benchmark">Benchmarks</button>
+          <button type="button" class="seg" data-filter="ai">AI Basket</button>
+          <button type="button" class="seg" data-filter="volatility">Vol Indices</button>
+        </div>
+      </div>
+
+      <div class="scroll">
+        <table id="equityTable">
+          <thead>
+            <tr>
+              <th data-sort="symbol" class="sortable">Instrument</th>
+              <th data-sort="quote_val" class="sortable">Last quote*</th>
+              <th>Quote time ET</th>
+              <th data-sort="date" class="sortable">Close date</th>
+              <th data-sort="r5" class="sortable">5d ret</th>
+              <th data-sort="r20" class="sortable">20d ret</th>
+              <th data-sort="rebound" class="sortable">10d reb</th>
+              <th data-sort="rv" class="sortable">RV20</th>
+              <th data-sort="baseline" class="sortable">Baseline</th>
+              <th data-sort="ratio" class="sortable">RV ratio</th>
+              <th data-sort="ri" class="sortable">RI pp</th>
+              <th data-sort="ri_rank" class="sortable">RI %ile</th>
+              <th data-sort="persistent" class="sortable">Persist D</th>
+              <th data-sort="overnight" class="sortable">Overnight</th>
+            </tr>
+          </thead>
+          <tbody id="equity"></tbody>
+        </table>
+      </div>
+      <p class="foot">
+        *Provider-reported regular-market quote, potentially delayed; only completed daily bars enter gates. ^VIX/^VXN displayed as index levels, not equity-volatility proxies. RI = close-to-close minus Parkinson. Overnight share is squared gap variance relative to gap plus open-close squared returns.
+      </p>
+    </section>
+
+    <!-- Credit Tape & Gate F Macro -->
+    <section class="section grid two">
+      <article class="panel">
+        <div class="panel-head">
+          <h2>Credit tape / borrowers</h2>
+          <span class="sub muted">Diagnostic only</span>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Issuer</th>
+                <th>5Y CDS bp</th>
+                <th>Δ vs prior</th>
+                <th>Trade date</th>
+                <th>5Y prints</th>
+                <th>Freshness</th>
+              </tr>
+            </thead>
+            <tbody id="cds"></tbody>
+          </table>
+        </div>
+        <p class="foot">No CDS values substituted for missing instruments. Seniority and precise dissemination latency are not verified; diagnostic only.</p>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <h2>Gate F / macro confirmation</h2>
+          <span id="macroProgress" class="badge badge-neutral">0 / 3 confirmed</span>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Indicator</th>
+                <th>Reading</th>
+                <th>Trigger</th>
+                <th>Observation</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="macro"></tbody>
+          </table>
+        </div>
+        <p id="tax" class="foot"></p>
+        <p class="foot">Macro measures are revised and released weekly/monthly. Three of six required; stale readings are marked UNKNOWN.</p>
+
+        <details class="tight" id="laborDetails">
+          <summary>Supplementary labor context (excluded from Gate F)</summary>
+          <div class="scroll tight">
+            <table>
+              <thead>
+                <tr>
+                  <th>Series</th>
+                  <th>Latest</th>
+                  <th>3m Δ</th>
+                  <th>Date</th>
+                </tr>
+              </thead>
+              <tbody id="laborContext"></tbody>
+            </table>
+          </div>
+        </details>
+      </article>
+    </section>
+
+    <!-- Merton Structural Risk -->
+    <section class="section panel">
+      <div class="panel-head">
+        <div>
+          <h2>Merton / issuer-level structural risk</h2>
+          <span id="mertonSummary" class="sub muted">Checking issuer_inputs.csv…</span>
+        </div>
+        <div class="btn-group">
+          <button id="validateCsvBtn" type="button" class="btn-secondary btn-sm">Validate CSV</button>
+          <a class="btn-link btn-sm" href="/api/merton/template" download="issuer_inputs.csv">Download Template</a>
+        </div>
+      </div>
+
+      <div id="mertonValidationBox" class="validation-box hidden"></div>
+
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Issuer</th>
+              <th>Asset value $bn</th>
+              <th>Asset vol %</th>
+              <th>DD σ</th>
+              <th>Risk-neutral d2</th>
+              <th>Prior DD</th>
+              <th>20d Δ</th>
+              <th>Filed</th>
+              <th>As of</th>
+            </tr>
+          </thead>
+          <tbody id="dd"></tbody>
+        </table>
+      </div>
+      <p class="foot">
+        Requires audited point-in-time debt and total shares inputs in <code>issuer_inputs.csv</code>. No estimated balance sheets. Barrier = current debt + half long-term debt; 1-year horizon; μ = 0 physical DD, risk-neutral d2 with FRED 1Y Treasury; zero-payout approximation.
+      </p>
+    </section>
+
+    <!-- Data Health, Cache & Methods -->
+    <section class="section panel">
+      <div class="panel-head">
+        <h2>Data health, cache &amp; provenance</h2>
+        <span id="healthSummary" class="sub muted">Initializing…</span>
+      </div>
+      <div id="health"></div>
+
+      <details class="tight">
+        <summary>Session scan history</summary>
+        <div class="scroll tight">
+          <table>
+            <thead>
+              <tr>
+                <th>Time ET</th>
+                <th>Verdict</th>
+                <th>Gates (A–F)</th>
+                <th>Failed</th>
+                <th>Latency</th>
+              </tr>
+            </thead>
+            <tbody id="scanHistory"></tbody>
+          </table>
+        </div>
+      </details>
+
+      <details class="tight">
+        <summary>Methods, limitations &amp; data licensing</summary>
+        <div class="methods-copy">
+          <p>
+            <strong>Refresh cadence:</strong> Equity OHLC/quotes 2 min; single-name CDS 5 min; FRED credit OAS and 1Y Treasury 15 min; macro indicators and Treasury Fiscal Data 60 min. The browser polls local state every 5 seconds. Provider failures keep the last in-memory observation visible while blocking affected gates so stale feeds never confirm a trigger.
+          </p>
+          <p>
+            <strong>Licensing &amp; scope:</strong> FRED ICE BofA credit indices are for internal use; review provider licensing before redistributing market data. Exact 5-year BB benchmark, excess bond premium (EBP), automated SEC liability/share normalization, and same-issue bond OAS feeds are not included. Public CDS corroboration is diagnostic only until seniority is verified.
+          </p>
+          <p>
+            <strong>Research disclaimer:</strong> Credit thresholds are heuristic, not backtested investment rules. An equity rebound or a decline in Distance-to-Default alone is not evidence of a bear market.
+          </p>
+        </div>
+      </details>
+    </section>
+
+    <footer class="page-foot">
+      Personal research dashboard · Bound to localhost · No fabricated data, brokerage access, or automated trades.
+    </footer>
+  </main>
+
+  <div id="chartTooltip" class="chart-tooltip hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

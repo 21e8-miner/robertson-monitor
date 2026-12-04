@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robertson-monitor"
+version = "4.0.0"
+description = "Local browser dashboard for credit–equity divergence, volatility regimes, and Merton structural risk."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+  "requests>=2.31",
+  "pandas>=2.1",
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "beautifulsoup4>=4.12",
+  "exchange-calendars>=4.5",
+  "tzdata>=2024.1",
+]
+
+[project.scripts]
+robertson-monitor = "dashboard:main"
+
+[tool.setuptools.packages.find]
+include = ["robertson_monitor*"]
+
+[tool.setuptools.package-data]
+robertson_monitor = ["static/*"]
