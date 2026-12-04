@@ -126,8 +126,8 @@ def make_handler(engine: MonitorEngine, static_dir: Path = STATIC_DIR) -> type[B
                 self._send_bytes(index_file.read_bytes(), "text/html; charset=utf-8")
                 return
 
-            if path.startswith("/static/"):
-                rel = path.removeprefix("/static/")
+            if path in ("/styles.css", "/app.js") or path.startswith("/static/"):
+                rel = path.removeprefix("/static/").lstrip("/")
                 if "/" in rel or "\\" in rel or ".." in rel:
                     self.send_error(403)
                     return

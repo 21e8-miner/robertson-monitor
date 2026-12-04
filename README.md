@@ -1,12 +1,15 @@
 # Robertson Monitor
 
+[![Live Dashboard](https://img.shields.io/badge/Live%20Dashboard-GitHub%20Pages-0ea5e9?style=flat)](https://21e8-miner.github.io/robertson-monitor/)
 [![CI](https://github.com/21e8-miner/robertson-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/21e8-miner/robertson-monitor/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A local, self-contained browser dashboard for monitoring **credit–equity divergence**, **volatility regimes**, **single-name CDS prints**, **macro contraction triggers**, and **audited Merton structural Distance-to-Default (DD)**.
+**Live Shareable Dashboard:** https://21e8-miner.github.io/robertson-monitor/ *(auto-refreshed via GitHub Actions)*
 
-Runs entirely on your workstation (`127.0.0.1`), fetching public endpoints on disciplined TTL schedules and displaying verified observations with clickable provenance links. **No fabricated market data, no external CDNs, no API keys required, and no brokerage or order functionality.**
+A self-contained browser dashboard for monitoring **credit–equity divergence**, **volatility regimes**, **single-name CDS prints**, **macro contraction triggers**, and **audited Merton structural Distance-to-Default (DD)**.
+
+View the live hosted snapshot directly at the link above, or run locally on your workstation (`127.0.0.1`) for real-time 2-minute polling and private local Merton `issuer_inputs.csv` evaluation. **No fabricated market data, no external CDNs, no API keys required, and no brokerage or order functionality.**
 
 ---
 

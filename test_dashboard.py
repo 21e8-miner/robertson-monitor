@@ -431,11 +431,16 @@ class EngineAndServerTests(unittest.TestCase):
         self.assertIn("content-security-policy", hdrs)
         self.assertIn(b"ROBERTSON", body)
 
-        # GET static assets
+        # GET static assets (both /static/... and relative root paths for GitHub Pages parity)
         code, hdrs, _ = call_http("GET", "/static/styles.css")
         self.assertEqual(code, 200)
         self.assertIn("text/css", hdrs["content-type"])
+        code, hdrs, _ = call_http("GET", "/styles.css")
+        self.assertEqual(code, 200)
+        self.assertIn("text/css", hdrs["content-type"])
         code, _, _ = call_http("GET", "/static/app.js")
+        self.assertEqual(code, 200)
+        code, _, _ = call_http("GET", "/app.js")
         self.assertEqual(code, 200)
 
         # Path traversal rejected

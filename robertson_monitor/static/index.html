@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Robertson Monitor · Credit–Equity Divergence Dashboard</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <header class="topbar">
@@ -13,7 +13,7 @@
         <h1>ROBERTSON <span class="brand-slash">/</span> <span class="muted">CREDIT–EQUITY MONITOR</span></h1>
         <span id="versionBadge" class="badge badge-neutral">v4.0</span>
       </div>
-      <div class="sub muted">Public data · Three-valued logic · Local workstation</div>
+      <div id="modeSubtitle" class="sub muted">Public data · Three-valued logic · Local workstation</div>
     </div>
 
     <div class="controls">
@@ -26,7 +26,10 @@
         <button id="forceBtn" type="button" class="btn-secondary" title="Bypass cache TTLs and re-fetch all feeds (15s cooldown)">
           Force
         </button>
-        <a id="exportLink" class="btn-link" href="/api/export" download title="Download current state snapshot as JSON">
+        <a id="repoLink" class="btn-link btn-secondary hidden" href="https://github.com/21e8-miner/robertson-monitor" target="_blank" rel="noopener noreferrer" title="View source repository and run locally">
+          GitHub
+        </a>
+        <a id="exportLink" class="btn-link" href="./api/export" download title="Download current state snapshot as JSON">
           Export JSON
         </a>
       </div>
@@ -245,7 +248,7 @@
         </div>
         <div class="btn-group">
           <button id="validateCsvBtn" type="button" class="btn-secondary btn-sm">Validate CSV</button>
-          <a class="btn-link btn-sm" href="/api/merton/template" download="issuer_inputs.csv">Download Template</a>
+          <a id="templateLink" class="btn-link btn-sm" href="./api/merton/template" download="issuer_inputs.csv">Download Template</a>
         </div>
       </div>
 
@@ -316,13 +319,13 @@
       </details>
     </section>
 
-    <footer class="page-foot">
+    <footer id="pageFoot" class="page-foot">
       Personal research dashboard · Bound to localhost · No fabricated data, brokerage access, or automated trades.
     </footer>
   </main>
 
   <div id="chartTooltip" class="chart-tooltip hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js" defer></script>
+  <script src="./app.js" defer></script>
 </body>
 </html>

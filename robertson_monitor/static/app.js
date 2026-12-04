@@ -12,8 +12,13 @@ const PALETTE = [
   "#78dce8",
 ];
 
+const MERTON_CSV_HEADER =
+  "symbol,period_end,filed_date,shares_outstanding,current_debt_usd,long_debt_usd,source_url,notes\n";
+
 const UI = {
   state: null,
+  hostedMode: false,
+  pollTimer: null,
   rangeDays: 90,
   cdsGroup: "ai",
   volMode: "rv",
@@ -487,7 +492,10 @@ function render(s) {
 
   // Connection pill
   const conn = $("connection");
-  if (s.scanning) {
+  if (UI.hostedMode) {
+    conn.textContent = "LIVE SNAPSHOT";
+    conn.className = "pill fail";
+  } else if (s.scanning) {
     conn.textContent = "SCANNING…";
     conn.className = "pill neutral";
   } else if (s.phase === "error") {
@@ -768,16 +776,70 @@ function render(s) {
 }
 
 /* Polling & Actions */
+function enterHostedMode() {
+  if (UI.hostedMode) return;
+  UI.hostedMode = true;
+  $("modeSubtitle").textContent = "Public data · Auto-refreshed via GitHub Actions · Hosted snapshot";
+  $("forceBtn").classList.add("hidden");
+  $("repoLink").classList.remove("hidden");
+  $("refreshBtn").textContent = "Reload snapshot";
+  $("refreshBtn").title = "Fetch the latest published snapshot from GitHub Pages";
+  $("pageFoot").textContent =
+    "Hosted research snapshot · Auto-updated via GitHub Actions · No fabricated data, brokerage access, or automated trades.";
+  if (UI.pollTimer) {
+    clearInterval(UI.pollTimer);
+    UI.pollTimer = setInterval(poll, 60000);
+  }
+}
+
+function downloadBlob(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function fetchStaticSnapshot() {
+  const resp = await fetch(`./data/state.json?t=${Date.now()}`, { cache: "no-store" });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return resp.json();
+}
+
 async function poll() {
+  if (UI.hostedMode) {
+    try {
+      render(await fetchStaticSnapshot());
+    } catch (err) {
+      $("connection").textContent = "SNAPSHOT ERROR";
+      $("connection").className = "pill pass";
+    }
+    return;
+  }
+
   try {
-    const resp = await fetch("/api/state", { cache: "no-store" });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const resp = await fetch("./api/state", { cache: "no-store" });
+    const ct = resp.headers.get("content-type") || "";
+    if (!resp.ok || !ct.includes("application/json")) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
     render(await resp.json());
-  } catch (err) {
-    $("connection").textContent = "SERVER OFFLINE";
-    $("connection").className = "pill pass";
-    $("verdict").textContent = "Disconnected — display is not live";
-    $("stamp").textContent = "Start dashboard.py or start-windows.bat to reconnect.";
+  } catch (localErr) {
+    // Automatically fall back to static hosted snapshot (e.g. GitHub Pages)
+    try {
+      const snapshot = await fetchStaticSnapshot();
+      enterHostedMode();
+      render(snapshot);
+    } catch (staticErr) {
+      $("connection").textContent = "SERVER OFFLINE";
+      $("connection").className = "pill pass";
+      $("verdict").textContent = "Disconnected — display is not live";
+      $("stamp").textContent = "Start dashboard.py or start-windows.bat to reconnect.";
+    }
   }
 }
 
@@ -785,9 +847,23 @@ async function triggerRefresh(force) {
   const btn = force ? $("forceBtn") : $("refreshBtn");
   const orig = btn.textContent;
   btn.disabled = true;
+
+  if (UI.hostedMode) {
+    btn.textContent = "Reloading…";
+    try {
+      render(await fetchStaticSnapshot());
+    } finally {
+      setTimeout(() => {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }, 600);
+    }
+    return;
+  }
+
   btn.textContent = force ? "Forcing…" : "Queued…";
   try {
-    const resp = await fetch(`/api/refresh${force ? "?force=1" : ""}`, { method: "POST" });
+    const resp = await fetch(`./api/refresh${force ? "?force=1" : ""}`, { method: "POST" });
     if (resp.status === 429) {
       const data = await resp.json().catch(() => ({}));
       btn.textContent = data.message ? "Cooldown" : "Wait";
@@ -804,9 +880,17 @@ async function triggerRefresh(force) {
 async function validateCsv() {
   const box = $("mertonValidationBox");
   box.classList.remove("hidden", "ok", "err");
+
+  if (UI.hostedMode) {
+    box.classList.add("ok");
+    box.innerHTML =
+      '<strong>Hosted read-only view:</strong> Merton <code>issuer_inputs.csv</code> evaluation runs on your local workstation so audited SEC balance-sheet inputs stay private. Download the template above or clone the <a href="https://github.com/21e8-miner/robertson-monitor" target="_blank" rel="noopener noreferrer">GitHub repository</a> to run locally.';
+    return;
+  }
+
   box.textContent = "Validating issuer_inputs.csv…";
   try {
-    const resp = await fetch("/api/merton/validate", { method: "POST" });
+    const resp = await fetch("./api/merton/validate", { method: "POST" });
     const data = await resp.json();
     box.classList.add(data.ok ? "ok" : "err");
     if (data.ok && data.total_rows === 0) {
@@ -830,6 +914,23 @@ function bindEvents() {
   $("refreshBtn").addEventListener("click", () => triggerRefresh(false));
   $("forceBtn").addEventListener("click", () => triggerRefresh(true));
   $("validateCsvBtn").addEventListener("click", validateCsv);
+
+  $("exportLink").addEventListener("click", (e) => {
+    if (!UI.hostedMode || !UI.state) return;
+    e.preventDefault();
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    downloadBlob(
+      `robertson-snapshot-${stamp}.json`,
+      JSON.stringify(UI.state, null, 2),
+      "application/json;charset=utf-8"
+    );
+  });
+
+  $("templateLink").addEventListener("click", (e) => {
+    if (!UI.hostedMode) return;
+    e.preventDefault();
+    downloadBlob("issuer_inputs.csv", MERTON_CSV_HEADER, "text/csv;charset=utf-8");
+  });
 
   $("rangeSelector").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-range]");
@@ -901,4 +1002,4 @@ bindEvents();
 updateClock();
 setInterval(updateClock, 1000);
 poll();
-setInterval(poll, 5000);
+UI.pollTimer = setInterval(poll, 5000);
