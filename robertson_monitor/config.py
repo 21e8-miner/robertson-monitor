@@ -34,6 +34,7 @@ MACRO_SERIES: dict[str, str] = {
     "Hours": "AWHAE",
     "Sahm": "SAHMREALTIME",
     "CPI": "CPIAUCNS",
+    "PCEPI": "PCEPI",
     "Pay index": "CES0500000017",
     "Labor force": "CLF16OV",
     "Unemployment": "UNRATE",
@@ -76,6 +77,22 @@ CDS_ISSUERS: dict[str, str] = {
 CDS_AI_ISSUERS: tuple[str, ...] = ("CRWV", "ORCL")
 CDS_HYPERSCALER_ISSUERS: tuple[str, ...] = ("MSFT", "GOOGL", "AMZN", "META", "NVDA")
 UNCONFIGURED_CDS_ISSUERS: tuple[str, ...] = ("NBIS", "IREN", "APLD")
+
+# Reference-entity match tokens for DTCC SEC SBS public dissemination fallback
+CDS_DTCC_PATTERNS: dict[str, tuple[str, ...]] = {
+    "coreweave": ("COREWEAVE",),
+    "oracle": ("ORACLE",),
+    "microsoft": ("MICROSOFT",),
+    "alphabet": ("ALPHABET", "GOOGLE"),
+    "amazon": ("AMAZON",),
+    "meta": ("META PLATFORMS",),
+    "nvidia": ("NVIDIA",),
+}
+
+DTCC_SEC_CREDITS_URL_TEMPLATE = (
+    "https://kgc0418-tdw-data-0.s3.amazonaws.com/sec/eod/SEC_CUMULATIVE_CREDITS_{date}.zip"
+)
+DTCC_SEC_DASHBOARD_URL = "https://pddata.dtcc.com/ppd/secdashboard"
 
 TREASURY_TAX_URL = (
     "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/"

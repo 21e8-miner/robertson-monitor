@@ -28,8 +28,9 @@ from robertson_monitor.analytics import (
     vol_metrics,
 )
 from robertson_monitor.calendar_utils import completed_session, trading_sessions
-from robertson_monitor.config import NY_TZ
+from robertson_monitor.config import ISSUER_INPUTS_PATH, NY_TZ
 from robertson_monitor.engine import MonitorEngine
+from robertson_monitor.fetchers import _parse_dtcc_day_csv, _parse_irates_csv
 from robertson_monitor.server import make_handler
 
 
@@ -87,6 +88,13 @@ class MertonTests(unittest.TestCase):
         self.assertFalse(res_bad["ok"])
         self.assertEqual(res_bad["valid_rows"], 0)
         self.assertEqual(len(res_bad["issues"]), 1)
+
+    def test_repo_issuer_inputs_csv_is_valid(self):
+        csv_text = ISSUER_INPUTS_PATH.read_text(encoding="utf-8")
+        res = validate_issuer_inputs_csv(csv_text)
+        self.assertTrue(res["ok"], f"issuer_inputs.csv issues: {res['issues']}")
+        self.assertGreaterEqual(res["valid_rows"], 5)
+        self.assertEqual(res["covered_symbols"], ["APLD", "CRWV", "IREN", "NBIS", "ORCL"])
 
     def test_merton_gate_c_with_three_audited_issuers(self):
         comp = completed_session()
@@ -296,8 +304,60 @@ class GateEvaluationTests(unittest.TestCase):
         res = compute_tax_metrics(tax, cpi, today=date(2026, 6, 14))
         self.assertEqual(res["date"], "2026-06-06")
         self.assertAlmostEqual(res["nominal"], 5.0, places=1)
-        self.assertIsNone(res["real"])
         self.assertEqual(res["missing_cpi_months"], ["2026-06"])
+        # Never extrapolates June CPI; steps back to the latest CPI-covered Saturday (2026-05-30)
+        self.assertEqual(res["real_date"], "2026-05-30")
+        self.assertEqual(res["deflator"], "CPIAUCNS")
+        self.assertAlmostEqual(res["real"], 5.0, places=1)
+
+        # When CPI has a permanently missing prior-year month (e.g. Oct 2025), PCEPI fills without extrapolation
+        cpi_gapped = cpi.drop(pd.Timestamp("2025-04-01"))
+        pce = pd.Series(125.0, index=pd.date_range("2025-01-01", "2026-05-01", freq="MS"))
+        res_pce = compute_tax_metrics(tax, cpi_gapped, today=date(2026, 6, 14), pce=pce)
+        self.assertEqual(res_pce["deflator"], "PCEPI")
+        self.assertEqual(res_pce["real_date"], "2026-05-30")
+        self.assertAlmostEqual(res_pce["real"], 5.0, places=1)
+
+        # When neither CPI nor PCE covers any recent complete window, real stays None
+        res_none = compute_tax_metrics(tax, cpi_gapped, today=date(2026, 6, 14), pce=None)
+        self.assertIsNone(res_none["real"])
+        self.assertIsNone(res_none["deflator"])
+
+    def test_cds_parsers_irates_csv_and_dtcc_fallback(self):
+        csv_text = (
+            "date,cds_5y_bp,cds_prints,cds_notional_musd,share_price_swap_tape\n"
+            "2026-11-30,361.0,10,40.8,110.45\n"
+            "2026-12-01,,2,10.0,109.33\n"
+            "2026-12-04,391.5,8,29.0,\n"
+            "# Source: irates.today\n"
+        )
+        parsed = _parse_irates_csv(csv_text, "oracle")
+        self.assertEqual(parsed["date"], "2026-12-04")
+        self.assertEqual(parsed["value"], 391.5)
+        self.assertEqual(parsed["change"], 30.5)
+        self.assertEqual(parsed["prints"], 8)
+        self.assertEqual(len(parsed["series"]), 2)
+
+        dtcc_csv = (
+            "Action type,Event type,Package indicator,Non-standardized term indicator,"
+            "Notional currency-Leg 1,UPI FISN,Underlying Asset Name,UPI Underlier Name,"
+            "Expiration Date,Spread-Leg 1,Spread notation-Leg 1,Other payment type,"
+            "Notional amount-Leg 1,Fixed rate-Leg 1,Other payment amount\n"
+            # Valid Oracle 5Y spread prints
+            "NEWT,TRAD,FALSE,FALSE,USD,NA/CDS Corp SN Sr,ORACLE CORPORATION,NT,2031-12-20,0.0388,3,UFRO,\"5,000,000+\",,\n"
+            "NEWT,TRAD,FALSE,FALSE,USD,NA/CDS Corp SN Sr,ORACLE CORPORATION,NT,2031-12-20,0.0395,3,UFRO,\"5,000,000+\",,\n"
+            # Novation outlier must be ignored
+            "NEWT,NOVA,FALSE,FALSE,USD,NA/CDS Corp SN Sr,ORACLE CORPORATION,NT,2031-12-20,0.00021,3,UFRO,\"5,000,000+\",,\n"
+            # Valid CoreWeave uncapped 500bp HY upfront print
+            "NEWT,TRAD,FALSE,FALSE,USD,NA/CDS Corp SN Sr,COREWEAVE;INC.,COREWEAVE INC,2031-12-20,,,UFRO,\"1,000,000\",0.05,209583.33\n"
+        )
+        day = _parse_dtcc_day_csv(dtcc_csv, "2026-12-04")
+        self.assertIn("oracle", day)
+        self.assertAlmostEqual(day["oracle"][0], 391.5, places=1)
+        self.assertEqual(day["oracle"][1], 2)
+        self.assertIn("coreweave", day)
+        self.assertGreater(day["coreweave"][0], 1100.0)
+        self.assertLess(day["coreweave"][0], 1350.0)
 
 
 class EngineAndServerTests(unittest.TestCase):

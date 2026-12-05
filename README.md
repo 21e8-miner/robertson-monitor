@@ -90,9 +90,9 @@ Public single-name 5Y CDS prints (`CRWV`, `ORCL`, `MSFT`, `GOOGL`, `AMZN`, `META
 |---|---|---|---|
 | Credit OAS (`BB`, `HY`, `BBB`, `AA`) | ICE BofA via FRED CSV (with HTML table fallback) | 15 min | Daily close, typically published following business day. |
 | Equity & Index OHLC / Quotes | Yahoo Finance chart API (dual-host failover) | 2 min | Regular quotes may be delayed; gates use completed NYSE sessions only (15 min post-close). |
-| Single-Name 5Y CDS | iRates (SEC SBS transactions via DTCC) | 5 min | Thin prints; transaction-derived, not executable dealer marks. |
-| Macro & Labor Series | BLS / DOL via FRED | 60 min | Weekly / monthly releases; subject to revisions. |
-| Withholding Tax Receipts | U.S. Treasury Fiscal Data (DTS Table II) | 60 min | Business-day cash flows; real YoY awaits matched monthly CPI (`CPIAUCNS`). |
+| Single-Name 5Y CDS | iRates CSV/HTML with automatic DTCC SEC SBS public dissemination fallback | 5 min | Thin prints; transaction-derived, not executable dealer marks. |
+| Macro & Labor Series | BLS / DOL / BEA via FRED | 60 min | Weekly / monthly releases; subject to revisions. |
+| Withholding Tax Receipts | U.S. Treasury Fiscal Data (DTS Table II) | 60 min | Business-day cash flows; real YoY uses `CPIAUCNS` (falling back to `PCEPI` on missing historical CPI months, stepping back to latest published price-index month without extrapolation). |
 
 > **Licensing note:** FRED ICE BofA credit indices are licensed for internal use only. Review ICE / FRED licensing terms before redistributing market data. This repository contains code only and includes no republished market histories.
 
@@ -100,7 +100,7 @@ Public single-name 5Y CDS prints (`CRWV`, `ORCL`, `MSFT`, `GOOGL`, `AMZN`, `META
 
 ## Merton Structural Model (`issuer_inputs.csv`)
 
-`issuer_inputs.csv` ships with headers only. To enable Gate C's structural Merton DD mode (requires ≥ 3 matched issuers from the AI basket `CRWV`, `IREN`, `NBIS`, `APLD`, `ORCL`), add audited, point-in-time SEC 10-K / 10-Q rows:
+`issuer_inputs.csv` contains audited, point-in-time SEC EDGAR 10-K / 10-Q / 6-K balance-sheet debt and share counts for all five AI basket issuers (`CRWV`, `IREN`, `NBIS`, `APLD`, `ORCL`), enabling Gate C's structural Merton DD mode (requires ≥ 3 matched issuers). Update or append rows as new filings are published:
 
 ```csv
 symbol,period_end,filed_date,shares_outstanding,current_debt_usd,long_debt_usd,source_url,notes

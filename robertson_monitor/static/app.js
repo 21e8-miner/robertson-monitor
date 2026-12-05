@@ -655,10 +655,14 @@ function render(s) {
 
   const tx = s.tax || {};
   const missingCpi = tx.missing_cpi_months?.length
-    ? ` · real awaits CPI for ${tx.missing_cpi_months.join(", ")}`
+    ? ` · CPIAUCNS missing ${tx.missing_cpi_months.join(", ")}`
     : "";
+  const realQualifier =
+    tx.real != null && (tx.real_date && tx.real_date !== tx.date || (tx.deflator && tx.deflator !== "CPIAUCNS"))
+      ? ` (through ${tx.real_date || tx.date}${tx.deflator ? ` via ${tx.deflator}` : ""})`
+      : "";
   $("tax").textContent = tx.date
-    ? `Treasury 13-week YoY (through ${tx.date}): nominal ${fmt(tx.nominal)}%, real ${fmt(tx.real)}%${missingCpi}.`
+    ? `Treasury 13-week YoY (through ${tx.date}): nominal ${fmt(tx.nominal)}%, real ${fmt(tx.real)}%${realQualifier}${missingCpi}.`
     : "Treasury 13-week withholding tax: awaiting complete Fiscal Data window.";
 
   // Supplementary Labor Context

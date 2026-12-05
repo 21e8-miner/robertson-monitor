@@ -6,11 +6,16 @@ fabricate or substitute missing market observations.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+import csv
+from datetime import date, datetime, timedelta
 import io
+import math
 import re
 from threading import Lock
+import time
 from typing import Any
+import zipfile
 
 from bs4 import BeautifulSoup
 import numpy as np
@@ -20,7 +25,15 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from .calendar_utils import completed_session, iso_date, now_ny, trading_sessions
-from .config import DEFAULT_USER_AGENT, NY_TZ, TREASURY_TAX_URL
+from .config import (
+    CDS_DTCC_PATTERNS,
+    DEFAULT_USER_AGENT,
+    DTCC_SEC_CREDITS_URL_TEMPLATE,
+    DTCC_SEC_DASHBOARD_URL,
+    NY_TZ,
+    TREASURY_TAX_URL,
+    TTL_CDS,
+)
 
 _UA_LOCK = Lock()
 _USER_AGENT = DEFAULT_USER_AGENT
@@ -221,10 +234,105 @@ def fetch_yahoo_price(symbol: str) -> dict[str, Any]:
     raise RuntimeError(str(last_error) if last_error else f"failed to fetch {symbol}")
 
 
-def fetch_cds(slug: str) -> dict[str, Any]:
-    """Fetch public 5Y CDS transaction-derived observations from iRates (DTCC SBS tape)."""
+_DTCC_BATCH_LOCK = Lock()
+_DTCC_BATCH_CACHE: tuple[float, dict[str, dict[str, tuple[float, int]]]] | None = None
+
+
+def _prev_imm_date(trade_date: date) -> date:
+    """Return the most recent quarterly IMM coupon date (Mar/Jun/Sep/Dec 20) <= trade_date."""
+    candidates = [
+        date(year, month, 20)
+        for year in (trade_date.year - 1, trade_date.year)
+        for month in (3, 6, 9, 12)
+        if date(year, month, 20) <= trade_date
+    ]
+    return max(candidates)
+
+
+def _isda_par_spread_bp(
+    cash_upfront_frac: float,
+    coupon: float,
+    trade_date: date,
+    exp_date: date,
+    r: float = 0.045,
+    recovery: float = 0.40,
+) -> float:
+    """Invert the standard flat-hazard ISDA SNAC upfront equation for 5Y par spread (bp)."""
+    # Under ISDA SNAC, the full coupon is paid at the next IMM date and accrued is rebated
+    # at settlement, so cash upfront closely matches the continuous-coupon PV difference.
+    tenor = (exp_date - trade_date).days / 365.25
+    if tenor <= 0:
+        raise ValueError("non-positive CDS tenor")
+
+    def pv_upfront(spread: float) -> float:
+        lam = max(spread, 1e-6) / (1.0 - recovery)
+        rl = r + lam
+        rpv01 = (1.0 - math.exp(-rl * tenor)) / rl
+        return (spread - coupon) * rpv01
+
+    lo, hi = 0.0001, 2.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if pv_upfront(mid) < cash_upfront_frac:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi) * 10000.0
+
+
+def _parse_irates_csv(csv_text: str, slug: str) -> dict[str, Any]:
+    """Parse an official iRates single-name CSV download."""
+    data_lines = [line for line in csv_text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    if len(data_lines) < 2:
+        raise ValueError(f"empty iRates CSV for {slug}")
+
+    reader = csv.DictReader(data_lines)
+    rows_by_date: dict[str, tuple[float, int | None]] = {}
+    for row in reader:
+        dt = (row.get("date") or "").strip()
+        bp_s = (row.get("cds_5y_bp") or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt) or not bp_s:
+            continue
+        try:
+            bp = float(bp_s.replace(",", ""))
+        except ValueError:
+            continue
+        if not np.isfinite(bp) or bp <= 0:
+            continue
+        prints_s = (row.get("cds_prints") or "").strip()
+        prints_val: int | None = None
+        if prints_s:
+            try:
+                prints_val = int(float(prints_s.replace(",", "")))
+            except ValueError:
+                prints_val = None
+        rows_by_date[dt] = (bp, prints_val)
+
+    if not rows_by_date:
+        raise ValueError(f"no dated five-year transaction rows in iRates CSV for {slug}")
+
+    ordered_dates = sorted(rows_by_date)
+    series = [(dt, rows_by_date[dt][0]) for dt in ordered_dates]
+    latest_date, latest_val = series[-1]
+    prev_date = series[-2][0] if len(series) > 1 else None
+    change = _rounded(latest_val - series[-2][1], 2) if len(series) > 1 else None
+
+    return {
+        "date": latest_date,
+        "value": _rounded(latest_val, 2),
+        "change": change,
+        "previous_date": prev_date,
+        "prints": rows_by_date[latest_date][1],
+        "source": f"https://irates.today/name/{slug}.html",
+        "series": series,
+        "note": "Transaction-derived (iRates / DTCC SEC SBS tape), not dealer mark; exact publication lag and seniority unverified",
+    }
+
+
+def _parse_irates_html(html_text: str, slug: str) -> dict[str, Any]:
+    """Parse an iRates HTML issuer page table."""
     url = f"https://irates.today/name/{slug}.html"
-    soup = BeautifulSoup(http_get(url).text, "html.parser")
+    soup = BeautifulSoup(html_text, "html.parser")
     rows: list[tuple[str, float]] = []
 
     for table in soup.find_all("table"):
@@ -266,8 +374,177 @@ def fetch_cds(slug: str) -> dict[str, Any]:
         "prints": prints,
         "source": url,
         "series": rows,
-        "note": "Transaction-derived, not dealer mark; exact publication lag and seniority unknown",
+        "note": "Transaction-derived (iRates / DTCC SEC SBS tape), not dealer mark; exact publication lag and seniority unverified",
     }
+
+
+def _parse_dtcc_day_csv(csv_text: str, trade_date_str: str) -> dict[str, tuple[float, int]]:
+    """Extract 5Y senior corporate single-name CDS spreads for configured slugs from one DTCC SEC SBS CSV."""
+    trade_dt = date.fromisoformat(trade_date_str)
+    reader = csv.DictReader(io.StringIO(csv_text))
+    by_slug_spreads: dict[str, list[float]] = {slug: [] for slug in CDS_DTCC_PATTERNS}
+    by_slug_ufro: dict[str, list[float]] = {slug: [] for slug in CDS_DTCC_PATTERNS}
+    by_slug_5y_prints: dict[str, int] = {slug: 0 for slug in CDS_DTCC_PATTERNS}
+
+    for row in reader:
+        if (row.get("Action type") or "").strip().upper() != "NEWT":
+            continue
+        if (row.get("Event type") or "").strip().upper() != "TRAD":
+            continue
+        if (row.get("Package indicator") or "").strip().upper() == "TRUE":
+            continue
+        if (row.get("Non-standardized term indicator") or "").strip().upper() == "TRUE":
+            continue
+        ccy = (row.get("Notional currency-Leg 1") or "").strip().upper()
+        if ccy and ccy != "USD":
+            continue
+        fisn = (row.get("UPI FISN") or "").strip().upper()
+        if "CDS" not in fisn or "SN" not in fisn:
+            continue
+
+        underlier = (
+            (row.get("Underlying Asset Name") or "") + " " + (row.get("UPI Underlier Name") or "")
+        ).upper()
+        matched_slug: str | None = None
+        for slug, patterns in CDS_DTCC_PATTERNS.items():
+            if any(pat in underlier for pat in patterns):
+                matched_slug = slug
+                break
+        if matched_slug is None:
+            continue
+
+        exp_str = (row.get("Expiration Date") or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", exp_str):
+            continue
+        try:
+            exp_dt = date.fromisoformat(exp_str)
+        except ValueError:
+            continue
+        tenor_years = (exp_dt - trade_dt).days / 365.25
+        if not (4.5 <= tenor_years <= 5.5):
+            continue
+
+        by_slug_5y_prints[matched_slug] += 1
+
+        spread_s = (row.get("Spread-Leg 1") or "").strip()
+        if spread_s:
+            try:
+                raw_sp = float(spread_s.replace(",", ""))
+                notation = (row.get("Spread notation-Leg 1") or "").strip()
+                sp_bp = raw_sp if (notation == "4" and raw_sp >= 1.0) else raw_sp * 10000.0
+                if 5.0 <= sp_bp <= 5000.0:
+                    by_slug_spreads[matched_slug].append(sp_bp)
+            except ValueError:
+                pass
+            continue
+
+        if (row.get("Other payment type") or "").strip().upper() == "UFRO":
+            not_s = (row.get("Notional amount-Leg 1") or "").strip()
+            cpn_s = (row.get("Fixed rate-Leg 1") or "").strip()
+            uf_s = (row.get("Other payment amount") or "").strip()
+            # Only convert uncapped 500bp HY upfronts where payment direction is unambiguous.
+            if not_s and not not_s.endswith("+") and cpn_s and uf_s:
+                try:
+                    notional = float(not_s.replace(",", ""))
+                    coupon = float(cpn_s)
+                    upfront = float(uf_s.replace(",", ""))
+                    if notional > 0 and coupon >= 0.045 and (upfront / notional) >= 0.05:
+                        sp_bp = _isda_par_spread_bp(upfront / notional, coupon, trade_dt, exp_dt)
+                        if 50.0 <= sp_bp <= 5000.0:
+                            by_slug_ufro[matched_slug].append(sp_bp)
+                except ValueError:
+                    pass
+
+    out: dict[str, tuple[float, int]] = {}
+    for slug in CDS_DTCC_PATTERNS:
+        vals = by_slug_spreads[slug] or by_slug_ufro[slug]
+        if vals:
+            out[slug] = (round(float(np.median(vals)), 2), by_slug_5y_prints[slug])
+    return out
+
+
+def _fetch_dtcc_window(lookback_sessions: int = 45) -> dict[str, dict[str, tuple[float, int]]]:
+    """Fetch and parse recent DTCC SEC SBS EOD credit archives once across all CDS issuers."""
+    global _DTCC_BATCH_CACHE
+    now_ts = time.time()
+    with _DTCC_BATCH_LOCK:
+        if _DTCC_BATCH_CACHE is not None and (now_ts - _DTCC_BATCH_CACHE[0]) < TTL_CDS:
+            return _DTCC_BATCH_CACHE[1]
+
+        comp = completed_session()
+        start = comp - pd.Timedelta(days=int(lookback_sessions * 1.7) + 10)
+        sessions_list = [iso_date(dt) for dt in trading_sessions(start, comp)[-lookback_sessions:]]
+
+        def _fetch_one(dstr: str) -> tuple[str, dict[str, tuple[float, int]]]:
+            url = DTCC_SEC_CREDITS_URL_TEMPLATE.format(date=dstr.replace("-", "_"))
+            try:
+                resp = http_get(url, timeout=15)
+                with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+                    names = zf.namelist()
+                    if not names:
+                        return dstr, {}
+                    with zf.open(names[0]) as fh:
+                        csv_text = fh.read().decode("utf-8-sig", errors="replace")
+                return dstr, _parse_dtcc_day_csv(csv_text, dstr)
+            except Exception:
+                return dstr, {}
+
+        by_slug: dict[str, dict[str, tuple[float, int]]] = {slug: {} for slug in CDS_DTCC_PATTERNS}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for dstr, parsed in pool.map(_fetch_one, sessions_list):
+                for slug, entry in parsed.items():
+                    by_slug[slug][dstr] = entry
+
+        _DTCC_BATCH_CACHE = (time.time(), by_slug)
+        return by_slug
+
+
+def fetch_cds_dtcc(slug: str) -> dict[str, Any]:
+    """Fetch single-name 5Y CDS observations directly from DTCC SEC SBS public dissemination."""
+    if slug not in CDS_DTCC_PATTERNS:
+        raise ValueError(f"no DTCC reference-entity pattern configured for {slug}")
+    window = _fetch_dtcc_window()
+    dated = window.get(slug) or {}
+    if not dated:
+        raise ValueError(f"no recent 5Y SEC SBS prints found on DTCC for {slug}")
+
+    ordered_dates = sorted(dated)
+    series = [(dt, dated[dt][0]) for dt in ordered_dates]
+    latest_date, latest_val = series[-1]
+    prev_date = series[-2][0] if len(series) > 1 else None
+    change = _rounded(latest_val - series[-2][1], 2) if len(series) > 1 else None
+
+    return {
+        "date": latest_date,
+        "value": _rounded(latest_val, 2),
+        "change": change,
+        "previous_date": prev_date,
+        "prints": dated[latest_date][1],
+        "source": DTCC_SEC_DASHBOARD_URL,
+        "series": series,
+        "note": "Transaction-derived directly from DTCC SEC SBS public dissemination (5Y senior corporate prints), not dealer mark",
+    }
+
+
+def fetch_cds(slug: str) -> dict[str, Any]:
+    """Fetch public 5Y CDS transaction-derived observations (iRates CSV/HTML with DTCC SEC SBS fallback)."""
+    last_error: Exception | None = None
+    try:
+        csv_url = f"https://irates.today/name/{slug}.csv"
+        return _parse_irates_csv(http_get(csv_url).text, slug)
+    except Exception as exc:
+        last_error = exc
+
+    try:
+        html_url = f"https://irates.today/name/{slug}.html"
+        return _parse_irates_html(http_get(html_url).text, slug)
+    except Exception as exc:
+        last_error = exc
+
+    try:
+        return fetch_cds_dtcc(slug)
+    except Exception as exc:
+        raise RuntimeError(f"iRates failed ({last_error}); DTCC fallback failed ({exc})") from exc
 
 
 def fetch_treasury_withholding() -> pd.Series:

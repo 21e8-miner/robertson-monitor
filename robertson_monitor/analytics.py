@@ -449,11 +449,15 @@ def compute_tax_metrics(
     tax: pd.Series | None,
     cpi: pd.Series | None,
     today: date | None = None,
+    pce: pd.Series | None = None,
 ) -> dict[str, Any]:
-    """Compute complete 13-week YoY nominal and CPI-deflated Federal withholding growth.
+    """Compute complete 13-week YoY nominal and deflated Federal withholding growth.
 
-    Never extrapolates CPI; if a required month's CPI is unreleased, real growth
-    remains None and missing_cpi_months is reported for transparency.
+    Never extrapolates price indices. Prefers CPIAUCNS on the latest completed
+    13-week window; if unreleased recent months or a missing historical CPI month
+    (such as BLS's uncollected 2025-10 print) prevent deflation, steps back to
+    the latest complete CPI-covered Saturday and falls back to FRED PCEPI when
+    available. Unreleased CPI months for the nominal window are always reported.
     """
     if tax is None or tax.empty:
         return {}
@@ -471,6 +475,41 @@ def compute_tax_metrics(
             return None
         return tax.loc[idx]
 
+    def deflate_window(
+        window_series: pd.Series,
+        price_index: pd.Series | None,
+    ) -> tuple[float | None, list[str]]:
+        if price_index is None or price_index.empty:
+            return None, []
+        month_idx = window_series.index.to_period("M").to_timestamp()
+        defl = price_index.reindex(month_idx)
+        missing = sorted(
+            {
+                iso_date(m)[:7]
+                for m, val in zip(month_idx, defl.to_numpy())
+                if not np.isfinite(val) or val <= 0
+            }
+        )
+        arr = defl.to_numpy(dtype=float)
+        if missing or not np.isfinite(arr).all() or not (arr > 0).all():
+            return None, missing
+        return float(np.sum(window_series.to_numpy(dtype=float) / arr)), []
+
+    def try_real_pair(
+        end_date: pd.Timestamp,
+        price_index: pd.Series | None,
+    ) -> tuple[float | None, list[str]]:
+        cur_w = extract_window(end_date)
+        pri_w = extract_window(end_date - pd.Timedelta(weeks=52))
+        if cur_w is None or pri_w is None:
+            return None, []
+        real_cur, miss_cur = deflate_window(cur_w, price_index)
+        real_prior, miss_prior = deflate_window(pri_w, price_index)
+        missing = sorted(set(miss_cur + miss_prior))
+        if real_cur is not None and real_prior is not None and real_prior > 0:
+            return rounded((real_cur / real_prior - 1) * 100), missing
+        return None, missing
+
     # Try latest completed Saturday; if Friday's DTS has not yet settled (e.g. weekend/Monday AM),
     # allow stepping back exactly one week to avoid blanking the metric between releases.
     chosen_end = latest_sat
@@ -486,6 +525,8 @@ def compute_tax_metrics(
 
     out: dict[str, Any] = {
         "date": iso_date(chosen_end),
+        "real_date": None,
+        "deflator": None,
         "nominal": None,
         "real": None,
         "missing_cpi_months": [],
@@ -496,21 +537,41 @@ def compute_tax_metrics(
 
     out["nominal"] = rounded((float(current.sum()) / float(prior.sum()) - 1) * 100)
 
-    if cpi is not None and not cpi.empty:
-        def deflate(window_series: pd.Series) -> tuple[float | None, list[str]]:
-            month_idx = window_series.index.to_period("M").to_timestamp()
-            defl = cpi.reindex(month_idx)
-            missing = sorted({iso_date(m)[:7] for m, val in zip(month_idx, defl.to_numpy()) if not np.isfinite(val) or val <= 0})
-            arr = defl.to_numpy(dtype=float)
-            if missing or not np.isfinite(arr).all() or not (arr > 0).all():
-                return None, missing
-            return float(np.sum(window_series.to_numpy(dtype=float) / arr)), []
+    # Always report missing CPIAUCNS months on the latest nominal window for transparency.
+    real_val, missing_cpi = try_real_pair(chosen_end, cpi)
+    out["missing_cpi_months"] = missing_cpi
+    if real_val is not None:
+        out["real"] = real_val
+        out["real_date"] = iso_date(chosen_end)
+        out["deflator"] = "CPIAUCNS"
+        return out
 
-        real_cur, miss_cur = deflate(current)
-        real_prior, miss_prior = deflate(prior)
-        out["missing_cpi_months"] = sorted(set(miss_cur + miss_prior))
-        if real_cur is not None and real_prior is not None and real_prior > 0:
-            out["real"] = rounded((real_cur / real_prior - 1) * 100)
+    # Try PCEPI on the latest nominal window before stepping back to a prior month.
+    if pce is not None and not pce.empty:
+        pce_val, _ = try_real_pair(chosen_end, pce)
+        if pce_val is not None:
+            out["real"] = pce_val
+            out["real_date"] = iso_date(chosen_end)
+            out["deflator"] = "PCEPI"
+            return out
+
+    # Step back weekly (up to 8 weeks, staying within monthly macro freshness) to find
+    # the most recent complete 13-week window strictly covered by published inflation data.
+    deflators: list[tuple[str, pd.Series | None]] = [("CPIAUCNS", cpi)]
+    if pce is not None and not pce.empty:
+        deflators.append(("PCEPI", pce))
+
+    for defl_name, defl_series in deflators:
+        if defl_series is None or defl_series.empty:
+            continue
+        for back_weeks in range(1, 9):
+            cand_end = chosen_end - pd.Timedelta(weeks=back_weeks)
+            val, _ = try_real_pair(cand_end, defl_series)
+            if val is not None:
+                out["real"] = val
+                out["real_date"] = iso_date(cand_end)
+                out["deflator"] = defl_name
+                return out
 
     return out
 
@@ -822,7 +883,7 @@ def evaluate_snapshot(
             if key in MACRO_SERIES
             else TREASURY_DATASET_URL
         )
-        limit_days = 21 if key in ("Claims", "Continuing", "Treasury withholding") else 75
+        limit_days = 21 if key in ("Claims", "Continuing") else 75
         age_days = (
             (current_time.date() - pd.Timestamp(obs_date).date()).days
             if obs_date
@@ -918,6 +979,7 @@ def evaluate_snapshot(
         data.get("Treasury withholding") if is_valid("Treasury withholding") else None,
         data.get("CPI") if is_valid("CPI") else None,
         today=current_time.date(),
+        pce=data.get("PCEPI") if is_valid("PCEPI") else None,
     )
     out["tax"] = tax_info
     val_tax = tax_info.get("real")
@@ -927,7 +989,7 @@ def evaluate_snapshot(
         val_tax,
         "<0%",
         val_tax < 0 if val_tax is not None else None,
-        tax_info.get("date"),
+        tax_info.get("real_date") or tax_info.get("date"),
         "%",
     )
 
