@@ -173,6 +173,58 @@
       </p>
     </section>
 
+    <!-- Options & Implied Volatility Surface (Moontower Cockpit, optional) -->
+    <section id="optionsSection" class="section panel hidden">
+      <div class="panel-head">
+        <div>
+          <h2>Options &amp; implied volatility surface <span class="muted" id="optionsSubtitle">/ 30d ATM IV %</span></h2>
+          <span id="optionsSummary" class="sub muted">Diagnostic options cockpit · Moontower</span>
+        </div>
+        <div class="btn-group">
+          <div class="seg-group seg-sm" id="optionsMetricSelector" role="group" aria-label="Options chart metric">
+            <button type="button" class="seg active" data-metric="iv30">IV30 %</button>
+            <button type="button" class="seg" data-metric="ts">Term Struct 90/30</button>
+            <button type="button" class="seg" data-metric="vrp">Monthly VRP</button>
+          </div>
+          <div class="seg-group seg-sm" id="optionsGroupSelector" role="group" aria-label="Options group filter">
+            <button type="button" class="seg active" data-group="ai">AI Basket</button>
+            <button type="button" class="seg" data-group="bench">Benchmarks &amp; Credit</button>
+            <button type="button" class="seg" data-group="all">All</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="chart-wrap">
+        <svg class="chart" id="optionsChart" viewBox="0 0 650 225" role="img" aria-label="Options implied volatility and term structure chart"></svg>
+      </div>
+      <div class="legend" id="optionsLegend"></div>
+
+      <div class="scroll tight">
+        <table id="optionsTable">
+          <thead>
+            <tr>
+              <th>Instrument</th>
+              <th>Date</th>
+              <th>IV10</th>
+              <th>IV30</th>
+              <th>IV90</th>
+              <th>IV6M</th>
+              <th>IV30 1w Δ</th>
+              <th>TS 30/10</th>
+              <th>TS 90/30</th>
+              <th>Curve</th>
+              <th>RV30</th>
+              <th>VRP 1m</th>
+            </tr>
+          </thead>
+          <tbody id="optionsBody"></tbody>
+        </table>
+      </div>
+      <p class="foot">
+        Diagnostic options analytics via Moontower Cockpit (constant-maturity ATM IV, term-structure slopes where negative = backwardation/inversion, and monthly VRP where negative = realized vol exceeding implied). Covers AI names without public CDS (<code>IREN</code>, <code>NBIS</code>, <code>APLD</code>) plus credit ETFs (<code>HYG</code>, <code>LQD</code>). Excluded from Gate A–F triggers.
+      </p>
+    </section>
+
     <!-- Credit Tape & Gate F Macro -->
     <section class="section grid two">
       <article class="panel">
@@ -262,6 +314,7 @@
               <th>Asset value $bn</th>
               <th>Asset vol %</th>
               <th>DD σ</th>
+              <th>DD (IV6m)</th>
               <th>Risk-neutral d2</th>
               <th>Prior DD</th>
               <th>20d Δ</th>

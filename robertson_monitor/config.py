@@ -50,16 +50,19 @@ LABOR_CONTEXT_META: list[tuple[str, str, str]] = [
     ("Pay index", "Aggregate weekly payrolls index", "idx"),
 ]
 
-# Equity universe
+# Equity & options universe
 BENCHMARK_SYMBOLS: list[str] = ["QQQ", "SOXX", "NVDA", "IWM", "SPY"]
 VOL_INDEX_SYMBOLS: list[str] = ["^VIX", "^VXN"]
 AI_BASKET: list[str] = ["CRWV", "IREN", "NBIS", "APLD", "ORCL"]
+CREDIT_ETF_SYMBOLS: list[str] = ["HYG", "LQD"]
 EQUITY_SYMBOLS: list[str] = BENCHMARK_SYMBOLS + VOL_INDEX_SYMBOLS + AI_BASKET
+OPTIONS_SYMBOLS: list[str] = BENCHMARK_SYMBOLS + AI_BASKET + CREDIT_ETF_SYMBOLS
 
 SYMBOL_GROUPS: dict[str, str] = {
     **{s: "benchmark" for s in BENCHMARK_SYMBOLS},
     **{s: "volatility" for s in VOL_INDEX_SYMBOLS},
     **{s: "ai" for s in AI_BASKET},
+    **{s: "credit_etf" for s in CREDIT_ETF_SYMBOLS},
     "AI basket": "ai",
 }
 
@@ -93,6 +96,8 @@ DTCC_SEC_CREDITS_URL_TEMPLATE = (
     "https://kgc0418-tdw-data-0.s3.amazonaws.com/sec/eod/SEC_CUMULATIVE_CREDITS_{date}.zip"
 )
 DTCC_SEC_DASHBOARD_URL = "https://pddata.dtcc.com/ppd/secdashboard"
+MOONTOWER_COCKPIT_URL = "https://api.moontower.ai/v1/cockpit"
+MOONTOWER_DOCS_URL = "https://api.moontower.ai/docs"
 
 TREASURY_TAX_URL = (
     "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/"
@@ -109,6 +114,7 @@ TTL_EQUITY = 120
 TTL_CDS = 300
 TTL_MACRO = 3600
 TTL_TAX = 3600
+TTL_OPTIONS = 900
 
 # Minimum interval (seconds) between forced cache-bypass refreshes
 FORCE_REFRESH_COOLDOWN = 15

@@ -24,6 +24,8 @@ from .config import (
     ISSUER_INPUTS_PATH,
     LABOR_CONTEXT_META,
     MACRO_SERIES,
+    MOONTOWER_DOCS_URL,
+    OPTIONS_SYMBOLS,
     SYMBOL_GROUPS,
     TREASURY_DATASET_URL,
     UNCONFIGURED_CDS_ISSUERS,
@@ -321,6 +323,7 @@ def evaluate_merton_models(
     is_valid: Callable[[str], bool],
     csv_path: Path | None = None,
     as_of_completed: pd.Timestamp | None = None,
+    options_data: dict[str, pd.DataFrame] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Evaluate point-in-time Merton Distance-to-Default for audited AI issuers."""
     path = csv_path or ISSUER_INPUTS_PATH
@@ -416,12 +419,29 @@ def evaluate_merton_models(
                         notes,
                         iso_date(row["period_end"]),
                         iso_date(row["filed_date"]),
+                        equity_val,
+                        barrier,
+                        rf,
                     )
                 )
 
             old, new = vals
             asset_val, asset_vol, dd, d2 = new[0]
             prior_dd = old[0][2]
+            dd_iv: float | None = None
+            iv6m_pct: float | None = None
+            if options_data and ticker in options_data:
+                opt_df = options_data[ticker]
+                sub_opt = opt_df.loc[: pd.Timestamp(new[1])]["iv_6m"].dropna()
+                if not sub_opt.empty:
+                    iv6m = float(sub_opt.iloc[-1])
+                    if np.isfinite(iv6m) and iv6m > 0:
+                        iv6m_pct = rounded(iv6m * 100.0, 2)
+                        try:
+                            _, _, solved_dd_iv, _ = solve_merton(new[6], new[7], iv6m, new[8])
+                            dd_iv = rounded(solved_dd_iv, 4)
+                        except ValueError:
+                            dd_iv = None
             out.append(
                 {
                     "symbol": ticker,
@@ -430,6 +450,8 @@ def evaluate_merton_models(
                     "V": rounded(asset_val / 1e9),
                     "asset_vol": rounded(asset_vol * 100),
                     "dd": rounded(dd, 4),
+                    "dd_iv": dd_iv,
+                    "iv6m": iv6m_pct,
                     "d2": rounded(d2, 4),
                     "prior_dd": rounded(prior_dd, 4),
                     "change": rounded(dd - prior_dd, 4),
@@ -599,6 +621,14 @@ def evaluate_snapshot(
         "macro": [],
         "labor_context": [],
         "dd": [],
+        "options": [],
+        "options_summary": {
+            "enabled": False,
+            "count": 0,
+            "inverted_count": 0,
+            "ai_median_iv30": None,
+            "date": None,
+        },
         "gates": [],
         "charts": {},
         "errors": dict(errors),
@@ -717,6 +747,109 @@ def evaluate_snapshot(
             }
         )
 
+    # --- 3b. Optional Moontower Options & Implied Vol Surface (diagnostic only) ---
+    raw_options = data.get("Moontower options")
+    options_valid = is_valid("Moontower options")
+    options_map: dict[str, pd.DataFrame] = raw_options if isinstance(raw_options, dict) else {}
+    if options_map:
+        opt_rows: list[dict[str, Any]] = []
+        ai_iv30_vals: list[float] = []
+        latest_opt_dates: list[str] = []
+        for sym in OPTIONS_SYMBOLS:
+            df_opt = options_map.get(sym)
+            if df_opt is None or df_opt.empty:
+                continue
+            df_opt = df_opt.loc[:comp]
+            if df_opt.empty:
+                continue
+            last_row = df_opt.iloc[-1]
+            last_dt = df_opt.index[-1]
+            opt_age = session_age(last_dt, comp)
+            iv10 = rounded(float(last_row["iv_10d"]) * 100.0, 1) if pd.notna(last_row["iv_10d"]) else None
+            iv30 = rounded(float(last_row["iv_30d"]) * 100.0, 1) if pd.notna(last_row["iv_30d"]) else None
+            iv90 = rounded(float(last_row["iv_90d"]) * 100.0, 1) if pd.notna(last_row["iv_90d"]) else None
+            iv6m = rounded(float(last_row["iv_6m"]) * 100.0, 1) if pd.notna(last_row["iv_6m"]) else None
+            iv30_1d = (
+                rounded(float(last_row["iv_30d_daily_change"]) * 100.0, 1)
+                if pd.notna(last_row["iv_30d_daily_change"])
+                else None
+            )
+            iv30_1w = (
+                rounded(float(last_row["iv_30d_weekly_change"]) * 100.0, 1)
+                if pd.notna(last_row["iv_30d_weekly_change"])
+                else None
+            )
+            ts_30_10 = (
+                rounded(float(last_row["term_structure_30d_10d"]) * 100.0, 1)
+                if pd.notna(last_row["term_structure_30d_10d"])
+                else None
+            )
+            ts_90_30 = (
+                rounded(float(last_row["term_structure_90d_30d"]) * 100.0, 1)
+                if pd.notna(last_row["term_structure_90d_30d"])
+                else None
+            )
+            rv30 = rounded(float(last_row["rv_30d"]) * 100.0, 1) if pd.notna(last_row["rv_30d"]) else None
+            vrp_w = rounded(last_row["vrp_weekly"], 2) if pd.notna(last_row["vrp_weekly"]) else None
+            vrp_m = rounded(last_row["vrp_monthly"], 2) if pd.notna(last_row["vrp_monthly"]) else None
+            vrp_q = rounded(last_row["vrp_quarterly"], 2) if pd.notna(last_row["vrp_quarterly"]) else None
+            inverted = bool(
+                (ts_30_10 is not None and ts_30_10 < 0)
+                or (ts_90_30 is not None and ts_90_30 < 0)
+            )
+            obs_str = iso_date(last_dt)
+            latest_opt_dates.append(obs_str)
+            if sym in AI_BASKET and iv30 is not None:
+                ai_iv30_vals.append(iv30)
+
+            opt_rows.append(
+                {
+                    "symbol": sym,
+                    "group": SYMBOL_GROUPS.get(sym, "benchmark"),
+                    "date": obs_str,
+                    "age": opt_age,
+                    "stale": (not options_valid) or opt_age > 1,
+                    "iv10": iv10,
+                    "iv30": iv30,
+                    "iv90": iv90,
+                    "iv6m": iv6m,
+                    "iv30_1d": iv30_1d,
+                    "iv30_1w": iv30_1w,
+                    "ts_30_10": ts_30_10,
+                    "ts_90_30": ts_90_30,
+                    "inverted": inverted,
+                    "rv30": rv30,
+                    "vrp_w": vrp_w,
+                    "vrp_m": vrp_m,
+                    "vrp_q": vrp_q,
+                    "source": MOONTOWER_DOCS_URL,
+                }
+            )
+
+            # Enrich matching equity tape row with diagnostic options snapshots
+            if sym in metrics:
+                metrics[sym].update(iv30=iv30, ts_90_30=ts_90_30, vrp_m=vrp_m)
+
+            # Populate 90-session chart series for IV30, Term Structure (90/30), and Monthly VRP
+            iv30_s = df_opt["iv_30d"].dropna() * 100.0
+            if len(iv30_s) > 1:
+                out["charts"][f"IV30 {sym}"] = series_tail(iv30_s, 90)
+            ts_s = df_opt["term_structure_90d_30d"].dropna() * 100.0
+            if len(ts_s) > 1:
+                out["charts"][f"TS {sym}"] = series_tail(ts_s, 90)
+            vrp_s = df_opt["vrp_monthly"].dropna()
+            if len(vrp_s) > 1:
+                out["charts"][f"VRP {sym}"] = series_tail(vrp_s, 90)
+
+        out["options"] = opt_rows
+        out["options_summary"] = {
+            "enabled": True,
+            "count": len(opt_rows),
+            "inverted_count": sum(1 for r in opt_rows if r["inverted"]),
+            "ai_median_iv30": rounded(float(np.median(ai_iv30_vals)), 1) if ai_iv30_vals else None,
+            "date": max(latest_opt_dates) if latest_opt_dates else None,
+        }
+
     # --- 4. Gates A, B, and Severe Credit Stress ---
     gate_a: bool | None = None
     gate_b: bool | None = None
@@ -826,6 +959,7 @@ def evaluate_snapshot(
         is_valid,
         csv_path=issuer_csv_path,
         as_of_completed=comp,
+        options_data=options_map if options_valid else None,
     )
     out["dd"] = dd_rows
     out["merton_validation"] = merton_validation

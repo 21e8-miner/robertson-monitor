@@ -22,6 +22,8 @@ const UI = {
   rangeDays: 90,
   cdsGroup: "ai",
   volMode: "rv",
+  optionsMetric: "iv30",
+  optionsGroup: "ai",
   tapeFilter: "all",
   sortCol: null,
   sortDir: "desc",
@@ -30,6 +32,7 @@ const UI = {
     cdsChart: new Set(),
     equityChart: new Set(),
     volChart: new Set(),
+    optionsChart: new Set(),
   },
 };
 
@@ -481,6 +484,81 @@ function renderCharts(s) {
       { unit: "%", digits: 1 }
     );
   }
+
+  renderOptionsPanel(s);
+}
+
+function renderOptionsPanel(s) {
+  const sec = $("optionsSection");
+  const allRows = s.options || [];
+  if (!allRows.length) {
+    sec.classList.add("hidden");
+    return;
+  }
+  sec.classList.remove("hidden");
+
+  const summary = s.options_summary || {};
+  const parts = [];
+  if (summary.count) parts.push(`${summary.inverted_count || 0} / ${summary.count} inverted`);
+  if (summary.ai_median_iv30 != null) parts.push(`AI median IV30 ${fmt(summary.ai_median_iv30, 1)}%`);
+  if (summary.date) parts.push(`as of ${summary.date}`);
+  $("optionsSummary").textContent = parts.length ? parts.join(" · ") : "Diagnostic options cockpit";
+
+  const aiSet = new Set(["CRWV", "IREN", "NBIS", "APLD", "ORCL"]);
+  const filteredRows =
+    UI.optionsGroup === "ai"
+      ? allRows.filter((r) => aiSet.has(r.symbol))
+      : UI.optionsGroup === "bench"
+      ? allRows.filter((r) => !aiSet.has(r.symbol))
+      : allRows;
+
+  const prefixMap = { iv30: "IV30", ts: "TS", vrp: "VRP" };
+  const subtitleMap = {
+    iv30: "/ 30d constant-maturity ATM IV %",
+    ts: "/ 90d vs 30d term structure % (negative = inverted)",
+    vrp: "/ monthly VRP (negative = RV > IV)",
+  };
+  const optCfg = {
+    iv30: { unit: "%", digits: 1, zeroLine: false },
+    ts: { unit: "%", digits: 1, zeroLine: true },
+    vrp: { unit: "", digits: 2, zeroLine: true },
+  }[UI.optionsMetric];
+
+  $("optionsSubtitle").textContent = subtitleMap[UI.optionsMetric] || "";
+  const prefix = prefixMap[UI.optionsMetric] || "IV30";
+  const chartSets = filteredRows.map((r, i) => ({
+    name: r.symbol,
+    data: s.charts?.[`${prefix} ${r.symbol}`] || [],
+    color: PALETTE[i % PALETTE.length],
+  }));
+  renderChart("optionsChart", "optionsLegend", chartSets, optCfg);
+
+  $("optionsBody").innerHTML =
+    filteredRows
+      .map((r) => {
+        const curveBadge = r.inverted
+          ? '<span class="badge badge-danger">INVERTED</span>'
+          : '<span class="badge badge-ok">CONTANGO</span>';
+        const vrpCls = r.vrp_m != null ? (r.vrp_m < 0 ? "pass" : "fail") : "";
+        const ts30Cls = r.ts_30_10 != null && r.ts_30_10 < 0 ? "pass" : "";
+        const ts90Cls = r.ts_90_30 != null && r.ts_90_30 < 0 ? "pass" : "";
+        const chgCls = r.iv30_1w != null ? (r.iv30_1w > 0 ? "pass" : r.iv30_1w < 0 ? "fail" : "") : "";
+        return `<tr class="${r.stale ? "dim" : ""}">
+          ${cell(extLink(r.symbol, r.source))}
+          ${cell(esc(r.date), "muted")}
+          ${cell(r.iv10 != null ? fmt(r.iv10, 1) + "%" : "—")}
+          ${cell(r.iv30 != null ? fmt(r.iv30, 1) + "%" : "—")}
+          ${cell(r.iv90 != null ? fmt(r.iv90, 1) + "%" : "—")}
+          ${cell(r.iv6m != null ? fmt(r.iv6m, 1) + "%" : "—", "muted")}
+          ${cell(r.iv30_1w != null ? signed(r.iv30_1w, 1) + " pp" : "—", chgCls)}
+          ${cell(r.ts_30_10 != null ? signed(r.ts_30_10, 1) + "%" : "—", ts30Cls)}
+          ${cell(r.ts_90_30 != null ? signed(r.ts_90_30, 1) + "%" : "—", ts90Cls)}
+          ${cell(curveBadge)}
+          ${cell(r.rv30 != null ? fmt(r.rv30, 1) + "%" : "—", "muted")}
+          ${cell(r.vrp_m != null ? signed(r.vrp_m, 2) : "—", vrpCls)}
+        </tr>`;
+      })
+      .join("") || emptyRow(12, "No options cockpit rows in selected group.");
 }
 
 function render(s) {
@@ -692,12 +770,18 @@ function render(s) {
     (s.dd || [])
       .map((v) =>
         v.error
-          ? `<tr>${cell(esc(v.symbol))}<td colspan="8" class="left muted">${esc(v.error)}</td></tr>`
+          ? `<tr>${cell(esc(v.symbol))}<td colspan="9" class="left muted">${esc(v.error)}</td></tr>`
           : `<tr>
               ${cell(extLink(v.symbol, v.source))}
               ${cell(fmt(v.V))}
               ${cell(fmt(v.asset_vol))}
               ${cell(fmt(v.dd), v.dd < 2 ? "pass" : "")}
+              ${cell(
+                v.dd_iv != null
+                  ? `<span title="Implied-vol Merton DD using Moontower 6m ATM IV (${fmt(v.iv6m, 1)}%)">${fmt(v.dd_iv)}</span>`
+                  : "—",
+                v.dd_iv != null && v.dd_iv < 2 ? "pass" : "muted"
+              )}
               ${cell(fmt(v.d2))}
               ${cell(fmt(v.prior_dd), "muted")}
               ${cell(signed(v.change, 2), v.change <= -0.5 ? "pass" : v.change < 0 ? "unknown" : "fail")}
@@ -705,7 +789,7 @@ function render(s) {
               ${cell(`<span title="${esc(v.notes || "")}">${esc(v.date)}</span>`)}
             </tr>`
       )
-      .join("") || emptyRow(9, "No audited issuer inputs loaded. Gate C uses the volatility proxy when available.");
+      .join("") || emptyRow(10, "No audited issuer inputs loaded. Gate C uses the volatility proxy when available.");
 
   // Data Health & Cache
   const errEntries = Object.entries(s.errors || {});
@@ -886,9 +970,14 @@ async function validateCsv() {
   box.classList.remove("hidden", "ok", "err");
 
   if (UI.hostedMode) {
-    box.classList.add("ok");
-    box.innerHTML =
-      '<strong>Hosted read-only view:</strong> Merton <code>issuer_inputs.csv</code> evaluation runs on your local workstation so audited SEC balance-sheet inputs stay private. Download the template above or clone the <a href="https://github.com/21e8-miner/robertson-monitor" target="_blank" rel="noopener noreferrer">GitHub repository</a> to run locally.';
+    const mv = UI.state?.merton_validation;
+    box.classList.add(mv && !mv.ok ? "err" : "ok");
+    if (mv && mv.total_rows > 0) {
+      box.innerHTML = `<strong>Hosted snapshot validation:</strong> ${mv.valid_rows}/${mv.total_rows} audited SEC rows covering ${esc(mv.covered_symbols.join(", "))}. Edit <code>issuer_inputs.csv</code> locally to customize.`;
+    } else {
+      box.innerHTML =
+        '<strong>Hosted read-only view:</strong> Download the template above or clone the <a href="https://github.com/21e8-miner/robertson-monitor" target="_blank" rel="noopener noreferrer">GitHub repository</a> to customize <code>issuer_inputs.csv</code> locally.';
+    }
     return;
   }
 
@@ -960,6 +1049,22 @@ function bindEvents() {
     if (UI.state) renderCharts(UI.state);
   });
 
+  $("optionsMetricSelector").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-metric]");
+    if (!btn) return;
+    UI.optionsMetric = btn.dataset.metric;
+    $("optionsMetricSelector").querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b === btn));
+    if (UI.state) renderOptionsPanel(UI.state);
+  });
+
+  $("optionsGroupSelector").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-group]");
+    if (!btn) return;
+    UI.optionsGroup = btn.dataset.group;
+    $("optionsGroupSelector").querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b === btn));
+    if (UI.state) renderOptionsPanel(UI.state);
+  });
+
   $("tapeFilter").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-filter]");
     if (!btn) return;
@@ -994,7 +1099,7 @@ function bindEvents() {
     if (UI.state) renderCharts(UI.state);
   });
 
-  ["creditChart", "cdsChart", "equityChart", "volChart"].forEach(attachChartHover);
+  ["creditChart", "cdsChart", "equityChart", "volChart", "optionsChart"].forEach(attachChartHover);
 }
 
 function updateClock() {

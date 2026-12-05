@@ -38,6 +38,8 @@ jobs:
           pip install -r requirements.txt
 
       - name: Build static site and fetch live market snapshot
+        env:
+          MOONTOWER_API_KEY: ${{ secrets.MOONTOWER_API_KEY }}
         run: |
           mkdir -p _site/data
           cp -r robertson_monitor/static/* _site/

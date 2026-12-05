@@ -93,6 +93,7 @@ Public single-name 5Y CDS prints (`CRWV`, `ORCL`, `MSFT`, `GOOGL`, `AMZN`, `META
 | Single-Name 5Y CDS | iRates CSV/HTML with automatic DTCC SEC SBS public dissemination fallback | 5 min | Thin prints; transaction-derived, not executable dealer marks. |
 | Macro & Labor Series | BLS / DOL / BEA via FRED | 60 min | Weekly / monthly releases; subject to revisions. |
 | Withholding Tax Receipts | U.S. Treasury Fiscal Data (DTS Table II) | 60 min | Business-day cash flows; real YoY uses `CPIAUCNS` (falling back to `PCEPI` on missing historical CPI months, stepping back to latest published price-index month without extrapolation). |
+| Options & Implied Vol Surface *(optional)* | Moontower Cockpit API (`/v1/cockpit`) | 15 min | Enabled automatically when `MOONTOWER_API_KEY` is set (env var locally or GitHub Actions Repository Secret). Adds IV10/30/90/6M, term-structure slopes, VRP, credit ETFs (`HYG`/`LQD`), and diagnostic implied-vol Merton DD. |
 
 > **Licensing note:** FRED ICE BofA credit indices are licensed for internal use only. Review ICE / FRED licensing terms before redistributing market data. This repository contains code only and includes no republished market histories.
 

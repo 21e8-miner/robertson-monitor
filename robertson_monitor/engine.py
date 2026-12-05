@@ -23,11 +23,19 @@ from .config import (
     TTL_CREDIT,
     TTL_EQUITY,
     TTL_MACRO,
+    TTL_OPTIONS,
     TTL_RATE,
     TTL_TAX,
     VERSION,
 )
-from .fetchers import fetch_cds, fetch_fred, fetch_treasury_withholding, fetch_yahoo_price
+from .fetchers import (
+    fetch_cds,
+    fetch_fred,
+    fetch_moontower_cockpit,
+    fetch_treasury_withholding,
+    fetch_yahoo_price,
+    get_moontower_api_key,
+)
 
 
 def initial_state() -> dict[str, Any]:
@@ -45,6 +53,8 @@ def initial_state() -> dict[str, Any]:
         "macro": [],
         "labor_context": [],
         "dd": [],
+        "options": [],
+        "options_summary": {"enabled": False, "count": 0, "inverted_count": 0, "ai_median_iv30": None, "date": None},
         "errors": {},
         "charts": {},
         "cache_meta": {},
@@ -88,6 +98,8 @@ class MonitorEngine:
         for ticker, slug in CDS_ISSUERS.items():
             jobs[f"CDS {ticker}"] = (lambda sl=slug: fetch_cds(sl), TTL_CDS)
         jobs["Treasury withholding"] = (fetch_treasury_withholding, TTL_TAX)
+        if get_moontower_api_key():
+            jobs["Moontower options"] = (fetch_moontower_cockpit, TTL_OPTIONS)
         return jobs
 
     def cached(

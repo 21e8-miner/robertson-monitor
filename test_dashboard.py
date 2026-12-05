@@ -30,7 +30,11 @@ from robertson_monitor.analytics import (
 from robertson_monitor.calendar_utils import completed_session, trading_sessions
 from robertson_monitor.config import ISSUER_INPUTS_PATH, NY_TZ
 from robertson_monitor.engine import MonitorEngine
-from robertson_monitor.fetchers import _parse_dtcc_day_csv, _parse_irates_csv
+from robertson_monitor.fetchers import (
+    _parse_dtcc_day_csv,
+    _parse_irates_csv,
+    parse_moontower_cockpit,
+)
 from robertson_monitor.server import make_handler
 
 
@@ -358,6 +362,103 @@ class GateEvaluationTests(unittest.TestCase):
         self.assertIn("coreweave", day)
         self.assertGreater(day["coreweave"][0], 1100.0)
         self.assertLess(day["coreweave"][0], 1350.0)
+
+    def test_moontower_cockpit_parsing_and_snapshot_integration(self):
+        comp = completed_session()
+        d1 = (comp - pd.Timedelta(days=3)).strftime("%Y-%m-%d")
+        d2 = comp.strftime("%Y-%m-%d")
+        payload = {
+            "data": [
+                {
+                    "ticker": "CRWV",
+                    "date": d1,
+                    "close": 48.0,
+                    "iv_10d": 1.15,
+                    "iv_30d": 1.05,
+                    "iv_90d": 0.98,
+                    "iv_6m": 0.92,
+                    "iv_30d_daily_change": -0.02,
+                    "iv_30d_weekly_change": -0.05,
+                    "term_structure_30d_10d": -0.087,
+                    "term_structure_90d_30d": -0.067,
+                    "rv_30d": 1.40,
+                    "vrp_weekly": -0.25,
+                    "vrp_monthly": -0.35,
+                    "vrp_quarterly": -0.20,
+                },
+                {
+                    "ticker": "CRWV",
+                    "date": d2,
+                    "close": 47.94,
+                    "iv_10d": 1.12,
+                    "iv_30d": 1.016,
+                    "iv_90d": 0.967,
+                    "iv_6m": 0.91,
+                    "iv_30d_daily_change": -0.034,
+                    "iv_30d_weekly_change": -0.10,
+                    "term_structure_30d_10d": -0.099,
+                    "term_structure_90d_30d": -0.049,
+                    "rv_30d": 1.42,
+                    "vrp_weekly": -0.30,
+                    "vrp_monthly": -0.40,
+                    "vrp_quarterly": -0.22,
+                },
+                {
+                    "ticker": "HYG",
+                    "date": d2,
+                    "close": 79.5,
+                    "iv_10d": 0.064,
+                    "iv_30d": 0.049,
+                    "iv_90d": 0.057,
+                    "iv_6m": 0.062,
+                    "term_structure_30d_10d": -0.238,
+                    "term_structure_90d_30d": 0.169,
+                    "rv_30d": 0.039,
+                    "vrp_monthly": 0.24,
+                },
+            ]
+        }
+        parsed = parse_moontower_cockpit(payload)
+        self.assertIn("CRWV", parsed)
+        self.assertIn("HYG", parsed)
+        self.assertEqual(len(parsed["CRWV"]), 2)
+
+        idx = trading_sessions("2024-01-02", comp)[-120:]
+        close = np.full(len(idx), 48.0)
+        close[-20:] = np.linspace(58.0, 48.0, 20)
+        prices = {"CRWV": {"bars": _make_ohlc(idx, close), "quote": None, "history": None}}
+        rate = pd.Series(4.2, index=idx)
+
+        snap = evaluate_snapshot(
+            data={**prices, "1Y Treasury": rate, "Moontower options": parsed},
+            is_valid=lambda k: k in ("CRWV", "1Y Treasury", "Moontower options"),
+            retrieval_times={},
+            errors={},
+        )
+        self.assertTrue(snap["options_summary"]["enabled"])
+        self.assertEqual(snap["options_summary"]["count"], 2)
+        self.assertEqual(snap["options_summary"]["inverted_count"], 2)
+        self.assertIn("IV30 CRWV", snap["charts"])
+        self.assertIn("TS CRWV", snap["charts"])
+        self.assertIn("VRP CRWV", snap["charts"])
+        crwv_opt = [r for r in snap["options"] if r["symbol"] == "CRWV"][0]
+        self.assertAlmostEqual(crwv_opt["iv30"], 101.6, places=1)
+        self.assertTrue(crwv_opt["inverted"])
+        # Diagnostic implied-vol Merton DD populated alongside audited realized-vol DD
+        crwv_dd = [r for r in snap["dd"] if r["symbol"] == "CRWV"]
+        if crwv_dd and "dd" in crwv_dd[0]:
+            self.assertIsNotNone(crwv_dd[0]["dd_iv"])
+            self.assertAlmostEqual(crwv_dd[0]["iv6m"], 91.0, places=1)
+
+        # Without MOONTOWER_API_KEY, MonitorEngine does not schedule the optional job
+        with patch.dict("os.environ", {}, clear=False):
+            import os
+            orig = os.environ.pop("MOONTOWER_API_KEY", None)
+            try:
+                self.assertNotIn("Moontower options", MonitorEngine().build_jobs())
+            finally:
+                if orig is not None:
+                    os.environ["MOONTOWER_API_KEY"] = orig
 
 
 class EngineAndServerTests(unittest.TestCase):

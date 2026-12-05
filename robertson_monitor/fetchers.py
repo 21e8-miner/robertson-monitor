@@ -11,6 +11,7 @@ import csv
 from datetime import date, datetime, timedelta
 import io
 import math
+import os
 import re
 from threading import Lock
 import time
@@ -30,7 +31,9 @@ from .config import (
     DEFAULT_USER_AGENT,
     DTCC_SEC_CREDITS_URL_TEMPLATE,
     DTCC_SEC_DASHBOARD_URL,
+    MOONTOWER_COCKPIT_URL,
     NY_TZ,
+    OPTIONS_SYMBOLS,
     TREASURY_TAX_URL,
     TTL_CDS,
 )
@@ -576,3 +579,92 @@ def fetch_treasury_withholding() -> pd.Series:
         index=pd.to_datetime(df["record_date"]),
     ).sort_index()
     return series
+
+
+def get_moontower_api_key() -> str | None:
+    """Return the optional Moontower API key from the environment, or None if unset."""
+    key = os.environ.get("MOONTOWER_API_KEY", "").strip()
+    return key or None
+
+
+_MOONTOWER_NUMERIC_COLS: tuple[str, ...] = (
+    "close",
+    "iv_10d",
+    "iv_30d",
+    "iv_90d",
+    "iv_6m",
+    "iv_10d_daily_change",
+    "iv_30d_daily_change",
+    "iv_30d_weekly_change",
+    "iv_30d_monthly_change",
+    "term_structure_30d_10d",
+    "term_structure_90d_30d",
+    "rv_7d",
+    "rv_30d",
+    "rv_90d",
+    "vrp_weekly",
+    "vrp_monthly",
+    "vrp_quarterly",
+)
+
+
+def parse_moontower_cockpit(payload: dict[str, Any]) -> dict[str, pd.DataFrame]:
+    """Parse a Moontower /v1/cockpit JSON response into per-ticker DataFrames indexed by date."""
+    records = payload.get("data") or []
+    if not isinstance(records, list) or not records:
+        raise ValueError("empty Moontower cockpit response")
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in records:
+        ticker = str(row.get("ticker") or "").strip().upper()
+        dt = str(row.get("date") or "").strip()
+        if not ticker or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt):
+            continue
+        grouped.setdefault(ticker, []).append(row)
+
+    out: dict[str, pd.DataFrame] = {}
+    for ticker, rows in grouped.items():
+        df = pd.DataFrame(rows)
+        idx = pd.to_datetime(df["date"], errors="coerce")
+        valid_mask = idx.notna()
+        df = df.loc[valid_mask].copy()
+        df.index = pd.DatetimeIndex(idx[valid_mask]).normalize()
+        for col in _MOONTOWER_NUMERIC_COLS:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            else:
+                df[col] = np.nan
+        df = df[list(_MOONTOWER_NUMERIC_COLS)]
+        df = df[~df.index.duplicated(keep="last")].sort_index()
+        if not df.empty:
+            out[ticker] = df
+
+    if not out:
+        raise ValueError("no valid dated rows in Moontower cockpit response")
+    return out
+
+
+def fetch_moontower_cockpit(
+    symbols: list[str] | None = None,
+    lookback_days: int = 140,
+) -> dict[str, pd.DataFrame]:
+    """Fetch batched options cockpit analytics (IV, term structure, VRP) from Moontower API."""
+    api_key = get_moontower_api_key()
+    if not api_key:
+        raise RuntimeError("MOONTOWER_API_KEY not configured")
+
+    tickers = symbols or OPTIONS_SYMBOLS
+    start = (now_ny().date() - timedelta(days=lookback_days)).isoformat()
+    headers = {
+        "User-Agent": get_user_agent(),
+        "Accept": "application/json",
+        "X-API-Key": api_key,
+    }
+    params: list[tuple[str, str]] = [("ticker", sym) for sym in tickers]
+    params.append(("start_date", start))
+
+    resp = _SESSION.get(MOONTOWER_COCKPIT_URL, params=params, headers=headers, timeout=25)
+    if resp.status_code in (401, 403):
+        raise RuntimeError(f"Moontower authentication failed (HTTP {resp.status_code})")
+    resp.raise_for_status()
+    return parse_moontower_cockpit(resp.json())
