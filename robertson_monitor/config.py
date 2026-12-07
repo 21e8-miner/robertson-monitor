@@ -96,6 +96,10 @@ DTCC_SEC_CREDITS_URL_TEMPLATE = (
     "https://kgc0418-tdw-data-0.s3.amazonaws.com/sec/eod/SEC_CUMULATIVE_CREDITS_{date}.zip"
 )
 DTCC_SEC_DASHBOARD_URL = "https://pddata.dtcc.com/ppd/secdashboard"
+CBOE_INDEX_CSV_URLS: dict[str, str] = {
+    "^VIX": "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv",
+    "^VXN": "https://cdn.cboe.com/api/global/us_indices/daily_prices/VXN_History.csv",
+}
 MOONTOWER_COCKPIT_URL = "https://api.moontower.ai/v1/cockpit"
 MOONTOWER_DOCS_URL = "https://api.moontower.ai/docs"
 

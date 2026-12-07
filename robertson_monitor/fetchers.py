@@ -25,8 +25,9 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from .calendar_utils import completed_session, iso_date, now_ny, trading_sessions
+from .calendar_utils import completed_session, iso_date, now_ny, session_age, trading_sessions
 from .config import (
+    CBOE_INDEX_CSV_URLS,
     CDS_DTCC_PATTERNS,
     DEFAULT_USER_AGENT,
     DTCC_SEC_CREDITS_URL_TEMPLATE,
@@ -153,10 +154,39 @@ def fetch_fred(series_id: str) -> pd.Series:
     return series[~series.index.duplicated(keep="last")]
 
 
+def fetch_cboe_index(symbol: str) -> pd.DataFrame | None:
+    """Fetch official daily OHLC history from CBOE CDN for ^VIX or ^VXN."""
+    csv_url = CBOE_INDEX_CSV_URLS.get(symbol)
+    if not csv_url:
+        return None
+    resp = http_get(csv_url, timeout=15)
+    df = pd.read_csv(io.StringIO(resp.text))
+    df.columns = [c.strip().lower() for c in df.columns]
+    if not {"date", "open", "high", "low", "close"}.issubset(df.columns):
+        return None
+    df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.normalize()
+    df = df.dropna(subset=["date"]).set_index("date")[["open", "high", "low", "close"]]
+    df = df.apply(pd.to_numeric, errors="coerce").dropna()
+    df = df[
+        (df > 0).all(axis=1)
+        & (df["high"] >= df[["open", "close", "low"]].max(axis=1))
+        & (df["low"] <= df[["open", "close", "high"]].min(axis=1))
+    ]
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    cutoff = pd.Timestamp(now_ny().date() - timedelta(days=760))
+    return df.loc[df.index >= cutoff]
+
+
 def fetch_yahoo_price(symbol: str) -> dict[str, Any]:
-    """Fetch 2-year daily split-adjusted OHLC bars and regular quote from Yahoo Finance."""
+    """Fetch 2-year daily split-adjusted OHLC bars and regular quote from Yahoo Finance.
+
+    For CBOE volatility indices (^VIX, ^VXN), merges/falls back to official CBOE
+    daily history CSV whenever Yahoo's latest completed bar is missing or NaN.
+    """
     last_error: Exception | None = None
     encoded = requests.utils.quote(symbol, safe="")
+    comp = completed_session()
+    yahoo_result: dict[str, Any] | None = None
 
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         try:
@@ -198,43 +228,74 @@ def fetch_yahoo_price(symbol: str) -> dict[str, Any]:
                 & (df["low"] <= df[["open", "close", "high"]].min(axis=1))
             ]
             df = df[~df.index.duplicated(keep="last")].sort_index()
-            if df.empty:
-                raise ValueError("no valid OHLC bars after validation")
 
-            comp = completed_session()
-            valid_sessions = trading_sessions(df.index.min(), comp)
-            df = df.loc[df.index.intersection(valid_sessions)]
-            if len(df) < 2:
-                raise ValueError("insufficient valid completed bars")
-
-            expected = trading_sessions(df.index.min(), df.index.max())
-            missing = expected.difference(df.index)
-            gap_truncated_after: str | None = None
-            if len(missing):
-                # Keep only the contiguous tail so missing sessions never enter multi-session returns.
-                gap_truncated_after = iso_date(missing[-1])
-                df = df.loc[df.index > missing[-1]]
-            if len(df) < 2:
-                raise ValueError("insufficient contiguous completed bars")
-
-            # Yahoo historical OHLC is split-adjusted; no dividend adjustment is applied to OHLC.
             meta = entry.get("meta") or {}
             qt = meta.get("regularMarketTime")
             quote = {
                 "value": _rounded(meta.get("regularMarketPrice"), 4),
                 "time": datetime.fromtimestamp(qt, NY_TZ).isoformat() if qt else None,
             }
-            return {
+            yahoo_result = {
                 "bars": df,
                 "quote": quote,
                 "source": url,
                 "history": f"https://finance.yahoo.com/quote/{encoded}/history/",
-                "gap_truncated_after": gap_truncated_after,
             }
+            break
         except Exception as exc:
             last_error = exc
 
-    raise RuntimeError(str(last_error) if last_error else f"failed to fetch {symbol}")
+    if yahoo_result is not None:
+        df = yahoo_result["bars"]
+        quote = yahoo_result["quote"]
+        source_url = yahoo_result["source"]
+        history_url = yahoo_result["history"]
+    else:
+        df = pd.DataFrame(columns=["open", "high", "low", "close"])
+        quote = None
+        source_url = ""
+        history_url = f"https://finance.yahoo.com/quote/{encoded}/history/"
+
+    if symbol in CBOE_INDEX_CSV_URLS and (df.empty or df.index.max() < comp):
+        try:
+            cboe_df = fetch_cboe_index(symbol)
+            if cboe_df is not None and not cboe_df.empty:
+                if df.empty:
+                    df = cboe_df
+                    source_url = CBOE_INDEX_CSV_URLS[symbol]
+                    history_url = CBOE_INDEX_CSV_URLS[symbol]
+                else:
+                    df = cboe_df.combine_first(df).sort_index()
+        except Exception:
+            if df.empty and last_error is not None:
+                raise RuntimeError(str(last_error))
+
+    if df.empty:
+        raise RuntimeError(str(last_error) if last_error else f"no valid OHLC bars for {symbol}")
+
+    valid_sessions = trading_sessions(df.index.min(), comp)
+    df = df.loc[df.index.intersection(valid_sessions)]
+    if len(df) < 2:
+        raise ValueError("insufficient valid completed bars")
+
+    expected = trading_sessions(df.index.min(), df.index.max())
+    missing = expected.difference(df.index)
+    gap_truncated_after: str | None = None
+    if len(missing):
+        # Keep only the contiguous tail so missing sessions never enter multi-session returns.
+        gap_truncated_after = iso_date(missing[-1])
+        df = df.loc[df.index > missing[-1]]
+    if len(df) < 2:
+        raise ValueError("insufficient contiguous completed bars")
+
+    # Yahoo historical OHLC is split-adjusted; no dividend adjustment is applied to OHLC.
+    return {
+        "bars": df,
+        "quote": quote,
+        "source": source_url,
+        "history": history_url,
+        "gap_truncated_after": gap_truncated_after,
+    }
 
 
 _DTCC_BATCH_LOCK = Lock()
@@ -530,19 +591,52 @@ def fetch_cds_dtcc(slug: str) -> dict[str, Any]:
 
 
 def fetch_cds(slug: str) -> dict[str, Any]:
-    """Fetch public 5Y CDS transaction-derived observations (iRates CSV/HTML with DTCC SEC SBS fallback)."""
+    """Fetch public 5Y CDS transaction-derived observations (iRates CSV/HTML with DTCC SEC SBS fallback).
+
+    If iRates succeeds but its latest print is stale (>2 sessions old), checks DTCC SEC SBS
+    direct prints and appends any newer verified observations.
+    """
     last_error: Exception | None = None
+    primary: dict[str, Any] | None = None
+
     try:
         csv_url = f"https://irates.today/name/{slug}.csv"
-        return _parse_irates_csv(http_get(csv_url).text, slug)
+        primary = _parse_irates_csv(http_get(csv_url).text, slug)
     except Exception as exc:
         last_error = exc
 
-    try:
-        html_url = f"https://irates.today/name/{slug}.html"
-        return _parse_irates_html(http_get(html_url).text, slug)
-    except Exception as exc:
-        last_error = exc
+    if primary is None:
+        try:
+            html_url = f"https://irates.today/name/{slug}.html"
+            primary = _parse_irates_html(http_get(html_url).text, slug)
+        except Exception as exc:
+            last_error = exc
+
+    if primary is not None:
+        if session_age(primary["date"]) > 2:
+            try:
+                dtcc = fetch_cds_dtcc(slug)
+                if dtcc["date"] > primary["date"]:
+                    merged = dict(primary["series"])
+                    for dt_str, val in dtcc["series"]:
+                        if dt_str > primary["date"]:
+                            merged[dt_str] = val
+                    ordered = sorted(merged.items())
+                    latest_date, latest_val = ordered[-1]
+                    prev_date = ordered[-2][0] if len(ordered) > 1 else None
+                    return {
+                        "date": latest_date,
+                        "value": _rounded(latest_val, 2),
+                        "change": _rounded(latest_val - ordered[-2][1], 2) if len(ordered) > 1 else None,
+                        "previous_date": prev_date,
+                        "prints": dtcc.get("prints"),
+                        "source": dtcc["source"],
+                        "series": ordered,
+                        "note": dtcc["note"],
+                    }
+            except Exception:
+                pass
+        return primary
 
     try:
         return fetch_cds_dtcc(slug)

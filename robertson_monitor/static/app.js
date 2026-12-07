@@ -393,25 +393,29 @@ function renderEquityTable(s) {
         if (v.stale) flags.push("stale/delayed");
         if (v.gap_truncated_after) flags.push(`truncated after gap ${v.gap_truncated_after}`);
         const dateWarn = flags.length ? ` <span class="unknown" title="${esc(flags.join("; "))}">!</span>` : "";
+        const isVolIdx = v.group === "volatility";
+        const volNa = '<span class="muted" title="Volatility index level — excluded from equity RV/RI gates">—</span>';
         return `<tr class="${v.stale ? "dim" : ""}">
           ${cell(extLink(v.symbol, v.source))}
           ${cell(fmt(v.quote?.value))}
           ${cell(v.quote?.time ? esc(v.quote.time.slice(5, 16).replace("T", " ")) : "—", "muted")}
           ${cell(esc(v.date) + dateWarn)}
-          ${cell(v.r5 != null ? signed(v.r5) + "%" : "—", v.r5 < 0 ? "pass" : v.r5 > 0 ? "fail" : "")}
-          ${cell(v.r20 != null ? signed(v.r20) + "%" : "—", v.r20 < 0 ? "pass" : v.r20 > 0 ? "fail" : "")}
+          ${cell(v.r5 != null ? signed(v.r5) + "%" : "—", !isVolIdx && v.r5 < 0 ? "pass" : !isVolIdx && v.r5 > 0 ? "fail" : "")}
+          ${cell(v.r20 != null ? signed(v.r20) + "%" : "—", !isVolIdx && v.r20 < 0 ? "pass" : !isVolIdx && v.r20 > 0 ? "fail" : "")}
           ${cell(v.rebound != null ? fmt(v.rebound, 1) + "%" : "—")}
-          ${cell(v.rv != null ? fmt(v.rv, 1) + "%" : "—")}
-          ${cell(v.baseline != null ? fmt(v.baseline, 1) + "%" : "—", "muted")}
-          ${cell(v.ratio != null ? fmt(v.ratio, 2) + "×" : "—", v.ratio >= 1.5 ? "pass" : "")}
-          ${cell(signed(v.ri))}
-          ${cell(fmt(v.ri_rank, 0), v.ri_rank >= 90 ? "pass" : "")}
+          ${cell(isVolIdx ? volNa : v.rv != null ? fmt(v.rv, 1) + "%" : "—")}
+          ${cell(isVolIdx ? volNa : v.baseline != null ? fmt(v.baseline, 1) + "%" : "—", "muted")}
+          ${cell(isVolIdx ? volNa : v.ratio != null ? fmt(v.ratio, 2) + "×" : "—", !isVolIdx && v.ratio >= 1.5 ? "pass" : "")}
+          ${cell(isVolIdx ? volNa : signed(v.ri))}
+          ${cell(isVolIdx ? volNa : fmt(v.ri_rank, 0), !isVolIdx && v.ri_rank >= 90 ? "pass" : "")}
           ${cell(
-            v.persistent == null
+            isVolIdx
+              ? volNa
+              : v.persistent == null
               ? "—"
               : `<span class="badge ${v.persistent ? "badge-danger" : "badge-ok"}">${v.persistent ? "YES" : "NO"}${v.ri_pass_days != null ? ` (${v.ri_pass_days}/5)` : ""}</span>`
           )}
-          ${cell(v.overnight != null ? fmt(v.overnight, 1) + "%" : "—")}
+          ${cell(isVolIdx ? volNa : v.overnight != null ? fmt(v.overnight, 1) + "%" : "—")}
         </tr>`;
       })
       .join("") || emptyRow(14);
@@ -1107,8 +1111,16 @@ function updateClock() {
     new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York" }) + " ET";
 }
 
+function isLocalHost() {
+  const host = window.location.hostname;
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "";
+}
+
 bindEvents();
 updateClock();
 setInterval(updateClock, 1000);
+if (!isLocalHost()) {
+  enterHostedMode();
+}
 poll();
-UI.pollTimer = setInterval(poll, 5000);
+UI.pollTimer = setInterval(poll, UI.hostedMode ? 60000 : 5000);
